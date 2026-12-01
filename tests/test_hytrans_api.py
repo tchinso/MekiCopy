@@ -287,6 +287,29 @@ class ApiRouteTests(unittest.TestCase):
             self.assertEqual(self.mock_translate.call_args_list[0].kwargs["source"], "French")
             self.assertEqual(self.mock_translate.call_args_list[1].kwargs["max_new_tokens"], config.MAX_NEW_TOKENS)
 
+    def test_all_routes_forward_language_names_to_the_prompt(self) -> None:
+        config.options.source_language = "en"
+        with TestClient(server.app, client=("127.0.0.1", 10001)) as client:
+            self.assertEqual(client.get("/ready").json()["sourceLanguage"], "en")
+            self.assertEqual(client.get("/config").json()["source"], "English")
+            self.assertEqual(client.get("/translate", params={"text": "Hello"}).status_code, 200)
+            self.assertEqual(
+                client.get("/translate", params={"text": "你好", "sourceLanguage": "zh"}).status_code, 200,
+            )
+            self.assertEqual(
+                client.post("/translate", json={"text": "こんにちは", "sourceLanguage": "ja"}).status_code, 200,
+            )
+            with mock.patch.object(server, "_send_to_overlay", new=mock.AsyncMock()):
+                self.assertEqual(
+                    client.post("/translate-and-show", json={"text": "Hello", "source": "en"}).status_code, 200,
+                )
+
+        self.assertEqual(
+            [call.kwargs["source"] for call in self.mock_translate.call_args_list],
+            ["English", "Chinese", "Japanese", "English"],
+        )
+        self.assertTrue(all(call.kwargs["target"] == "Korean" for call in self.mock_translate.call_args_list))
+
     def test_paid_routes_reject_cross_site_origin_fetch_and_nonloopback_clients(self) -> None:
         with TestClient(server.app, client=("127.0.0.1", 10001)) as client:
             for headers in ({"Origin": "https://attacker.example"}, {"Sec-Fetch-Site": "cross-site"}):

@@ -409,3 +409,31 @@ def run_runtime_self_test() -> None:
         f"meikiocr_version: {meikiocr_version}\n"
         f"active_provider: {getattr(engine, 'active_provider', 'unknown')}",
     )
+
+
+def run_ocr_self_test(ocr_engine: str) -> None:
+    from pathlib import Path
+
+    from PIL import Image, ImageDraw, ImageFont
+    from mekicopy_ocr import recognize_image
+
+    fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+    language, phrase, font_name, expected = "en", "Hello world", "arial.ttf", "helloworld"
+    if ocr_engine == "windows":
+        from winrt.windows.foundation import collections
+        from winrt.windows.media.ocr import OcrEngine
+        from mekicopy_windows_ocr import _language_tags
+
+        tags = [item.language_tag for item in OcrEngine.available_recognizer_languages]
+        if not _language_tags("en", tags):
+            if not _language_tags("ja", tags):
+                _log_runtime_message("self_test_ocr", "Windows OCR projection loaded; English/Japanese OCR features absent")
+                return
+            language, phrase, font_name, expected = "ja", "日本語の文字認識", "meiryo.ttc", "日本語"
+
+    image = Image.new("RGB", (580, 140), "white")
+    ImageDraw.Draw(image).text((24, 30), phrase, fill="black", font=ImageFont.truetype(str(fonts / font_name), 52))
+    recognized = recognize_image(image, ocr_engine=ocr_engine, source_language=language)
+    if expected not in "".join(recognized.lower().split()):
+        raise RuntimeError(f"{ocr_engine} did not recognize the {language} smoke image: {recognized!r}")
+    _log_runtime_message("self_test_ocr", f"{ocr_engine} ({language}): {recognized}")

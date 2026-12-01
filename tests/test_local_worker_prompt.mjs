@@ -22,6 +22,43 @@ test("local prompt substitution preserves placeholders inside replacement values
   assert.equal(result, "Japanese to Korean {text}: literal {target} and $&");
 });
 
+test("local models use each request language and handle both Chinese scripts", () => {
+  const context = vm.createContext({
+    initialEnv: {},
+    initialPipeline: null,
+    document: { getElementById() { return {}; } },
+    window: { addEventListener() {} },
+  });
+  vm.runInContext(source, context);
+  const prompts = vm.runInContext(`
+    config = { source: "Japanese", sourceLanguage: "ja", target: "Korean", promptTemplate: "{source}: {text}" };
+    const tokenizer = {
+      bos_token: "<bos>",
+      unk_token_id: 0,
+      encode: () => [1],
+      apply_chat_template(messages, options) {
+        return "<bos>" + JSON.stringify([messages[0].content, options]);
+      },
+    };
+    JSON.stringify({
+      english: buildPrompt("Hello", "en"),
+      chinese: buildPrompt("你好", "zh"),
+      traditional: buildPrompt("你好", "zh-Hant"),
+      plamoEnglish: JSON.parse(buildPlamoPrompt(tokenizer, "Hello", "ko", "en")),
+      plamoGenericChinese: JSON.parse(buildPlamoPrompt(tokenizer, "你好", "ko", "zh")),
+      plamoTraditional: JSON.parse(buildPlamoPrompt(tokenizer, "你好", "ko", "zh-Hant")),
+    });
+  `, context);
+  const result = JSON.parse(prompts);
+  assert.equal(result.english, "English: Hello");
+  assert.match(result.chinese, /韩语.*\n\n你好$/);
+  assert.equal(result.traditional, result.chinese);
+  assert.equal(result.plamoEnglish[1].source_lang, "en");
+  assert.equal(result.plamoGenericChinese[1].source_lang, undefined);
+  assert.equal(result.plamoTraditional[1].source_lang, "zh-hant");
+  assert.equal(result.plamoTraditional[1].target_lang, "ko");
+});
+
 test("local model loading bypasses Chromium cache before constructing the pipeline", async () => {
   const env = { useBrowserCache: true, backends: { onnx: { wasm: {} } } };
   let calls = 0;

@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from service_ports import HYTRANS_DEFAULT_PORT, OVERLAYER_DEFAULT_PORT
+from source_languages import DEFAULT_SOURCE_LANGUAGE, SOURCE_LANGUAGES
 
 from .api_settings import ApiSettings, PROVIDERS, ProviderSettings, load_api_settings, normalize_backend
 from .hdtrans_settings import configure_hdtrans_settings_path
@@ -18,6 +19,7 @@ from .model_files import (
     ModelProfile,
     active_model_profile,
     configure_model,
+    get_model_profile,
     is_complete_model,
     required_model_file_sizes,
 )
@@ -27,8 +29,10 @@ DTYPE = MT15_PROFILE.dtype
 REQUIRED_MODEL_FILES = tuple(MT15_PROFILE.files)
 # Default-model alias; runtime requests read the active profile.
 REQUIRED_Q4_MODEL_FILES = REQUIRED_MODEL_FILES
-SOURCE_LANG = "Japanese"
-TARGET_LANG = "Korean"
+TRANSLATION_LANGUAGE_NAMES = {"ja": "Japanese", "en": "English", "zh": "Chinese", "ko": "Korean"}
+TARGET_LANGUAGE = "ko"
+SOURCE_LANG = TRANSLATION_LANGUAGE_NAMES[DEFAULT_SOURCE_LANGUAGE]
+TARGET_LANG = TRANSLATION_LANGUAGE_NAMES[TARGET_LANGUAGE]
 MAX_NEW_TOKENS = 2048
 # Bound live speech generation by utterance length to keep the worker responsive.
 REALTIME_MIN_NEW_TOKENS = 128
@@ -84,6 +88,7 @@ class RuntimeConfig(BaseModel):
     modelFiles: dict[str, int]
     source: str = SOURCE_LANG
     target: str = TARGET_LANG
+    sourceLanguage: str = DEFAULT_SOURCE_LANGUAGE
     targetLang: str | None = None
     maxNewTokens: int = MAX_NEW_TOKENS
     hasLocalWasm: bool = False
@@ -100,6 +105,7 @@ class ServerOptions:
     backend: str = "local"
     api_config: str | None = None
     api_settings: ApiSettings | None = None
+    source_language: str = DEFAULT_SOURCE_LANGUAGE
 
 
 options = ServerOptions()
@@ -114,7 +120,10 @@ def configure_server(
     model_id: str = DEFAULT_MODEL_ID,
     backend: str = "local",
     api_config: str | Path | None = None,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ) -> None:
+    if source_language not in SOURCE_LANGUAGES:
+        raise ValueError(f"Unsupported source language: {source_language}")
     profile = configure_model(model_id)
     options.host = host
     options.port = port
@@ -122,12 +131,23 @@ def configure_server(
     options.debug_log = debug_log
     options.model_id = profile.key
     options.backend = normalize_backend(backend)
+    options.source_language = source_language
     options.api_config = str(api_config) if api_config else None
     # The frozen controller and HYTrans live in sibling executable folders.
     # Its existing --api-config argument identifies their common user-config
     # directory for native options too, without publishing paths/credentials.
     configure_hdtrans_settings_path(Path(api_config).parent / "hdtrans_settings.json" if api_config else None)
     options.api_settings = load_api_settings(api_config) if options.backend in PROVIDERS else None
+
+
+def supports_source_language(backend: str, model_id: str, source_language: str) -> bool:
+    if source_language not in SOURCE_LANGUAGES:
+        return False
+    if backend == "hdtrans":
+        return source_language == DEFAULT_SOURCE_LANGUAGE
+    if backend == "local":
+        return source_language in get_model_profile(model_id).source_languages
+    return backend == "translator_api" or backend in PROVIDERS
 
 
 def selected_api_profile() -> ProviderSettings | None:
@@ -172,13 +192,17 @@ def has_local_wasm_files() -> bool:
 
 
 def runtime_config() -> RuntimeConfig:
+    language = {
+        "source": TRANSLATION_LANGUAGE_NAMES[options.source_language],
+        "sourceLanguage": options.source_language,
+    }
     if options.backend == "hdtrans":
         from .hdtrans_download import TAG
 
         return RuntimeConfig(
             backend="hdtrans", modelKey="hdtrans", modelId="hdTrans",
             revision=TAG, dtype="native", promptTemplate="",
-            modelMode="native", modelFiles={}, debugLog=options.debug_log,
+            modelMode="native", modelFiles={}, debugLog=options.debug_log, **language,
         )
     if options.backend == "translator_api":
         return RuntimeConfig(
@@ -191,6 +215,7 @@ def runtime_config() -> RuntimeConfig:
             modelMode="on-device",
             modelFiles={},
             debugLog=options.debug_log,
+            **language,
         )
     if options.backend in PROVIDERS:
         profile = selected_api_profile()
@@ -206,6 +231,7 @@ def runtime_config() -> RuntimeConfig:
             modelMode="api",
             modelFiles={},
             debugLog=options.debug_log,
+            **language,
         )
     profile = selected_model_profile()
     return RuntimeConfig(
@@ -223,4 +249,5 @@ def runtime_config() -> RuntimeConfig:
         modelFiles=required_model_file_sizes(profile),
         hasLocalWasm=has_local_wasm_files(),
         debugLog=options.debug_log,
+        **language,
     )

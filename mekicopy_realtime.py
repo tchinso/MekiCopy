@@ -12,6 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from source_languages import DEFAULT_SOURCE_LANGUAGE
+
 
 REALTIME_INTERVALS = (0.5, 1.0, 1.5, 2.0, 2.5)
 REALTIME_LOCK_LABEL = "실시간 인식 중입니다"
@@ -75,12 +77,14 @@ def _within_edit_distance(first: str, second: str, limit: int) -> bool:
     return previous.get(len(second), outside) <= limit
 
 
-def is_duplicate(previous: str | None, current: str) -> bool:
+def is_duplicate(previous: str | None, current: str, source_language: str = DEFAULT_SOURCE_LANGUAGE) -> bool:
     if previous is None:
         return False
     before, after = comparison_text(previous), comparison_text(current)
     if before == after:
         return True
+    if source_language != DEFAULT_SOURCE_LANGUAGE:
+        return False
     if japanese_character_count(previous) < 15 or japanese_character_count(current) < 15:
         return False
     # Integer arithmetic includes the exact 92% boundary without float error.
@@ -113,13 +117,14 @@ def perform_cycle(
     session: RealtimeSession,
     previous: str | None,
     translate: Callable[[str], dict] | None = None,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ) -> RealtimeResult:
     """Keep deduplication before translation, including native context mutation."""
     if session.cancelled.is_set():
         return RealtimeResult("", skipped=True)
     original = recognize()
     if (session.cancelled.is_set() or not original.strip()
-            or is_duplicate(previous, original)):
+            or is_duplicate(previous, original, source_language)):
         return RealtimeResult(original, skipped=True)
     if translate is None:
         return RealtimeResult(original)

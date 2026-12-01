@@ -190,7 +190,7 @@ class CompanionActionFeedbackTests(unittest.TestCase):
     def _hytrans_window(backend: str) -> SimpleNamespace:
         return SimpleNamespace(
             settings=SimpleNamespace(
-                hytrans_backend=backend, hytrans_model_id="test", hytrans_port=5000,
+                hytrans_backend=backend, hytrans_model_id="test", hytrans_port=5000, source_language="ja",
             ),
             _hytrans_restart_after_id=None,
             hytrans_process=object(),
@@ -205,6 +205,7 @@ class CompanionActionFeedbackTests(unittest.TestCase):
     def test_plamo_launch_passes_its_model_and_displays_its_name(self) -> None:
         window = self._hytrans_window("local")
         window.settings.hytrans_model_id = "plamo3"
+        window.settings.source_language = "zh"
         window.settings.debug_logging = False
         window._overlayer_show_url = lambda: "http://127.0.0.1:6000/show"
         window._watch_started_process = mock.Mock()
@@ -218,6 +219,7 @@ class CompanionActionFeedbackTests(unittest.TestCase):
 
         command = popen.call_args.args[0]
         self.assertEqual(command[command.index("--model") + 1], "plamo3")
+        self.assertEqual(command[command.index("--source-language") + 1], "zh")
         self.assertIn("pLaMo-3", info.call_args.args[1])
 
     def test_plamo_start_rejects_running_mt15_if_restart_fails(self) -> None:

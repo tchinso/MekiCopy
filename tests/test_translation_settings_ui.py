@@ -259,17 +259,24 @@ class TranslationSettingsUiTests(unittest.TestCase):
         self.assertEqual(self.window.api_settings.profiles["groq"].model, "future-model")
         self.assertIs(self.root.settings_window, self.window)
 
-    def test_switching_to_parakeet_keeps_reazonspeech_precision_while_editing(self) -> None:
-        model = self.window.audio_stt_model
-        precision = self.window.audio_stt_precision
-        model.setCurrentIndex(model.findData("reazonspeech"))
-        precision.setCurrentText("fp32")
-        model.setCurrentIndex(model.findData("parakeet"))
-        self.assertFalse(precision.isEnabled())
-        self.assertEqual(self.window._collect_settings().audio_stt_precision, "int8")
-        model.setCurrentIndex(model.findData("reazonspeech"))
-        self.assertTrue(precision.isEnabled())
-        self.assertEqual(self.window._collect_settings().audio_stt_precision, "fp32")
+    def test_source_language_disables_japanese_only_engines_and_saves_fallbacks(self) -> None:
+        language = self.window.source_language
+        ocr = self.window.ocr_engine
+        audio = self.window.audio_stt_model
+        translation = self.window.hytrans_backend
+        for code in ("en", "zh"):
+            language.setCurrentIndex(language.findData(code))
+            self.assertFalse(ocr.model().item(ocr.findData("meikiocr")).isEnabled())
+            self.assertFalse(audio.model().item(audio.findData("parakeet")).isEnabled())
+            self.assertFalse(translation.model().item(translation.findData("hdtrans")).isEnabled())
+            settings = self.window._collect_settings()
+            self.assertEqual((settings.source_language, settings.ocr_engine, settings.audio_stt_model,
+                              settings.hytrans_backend, settings.hytrans_model_id, settings.audio_stt_precision),
+                             (code, "ppocr_v6_small", "cohere", "local", "plamo3", "int8"))
+        language.setCurrentIndex(language.findData("ja"))
+        self.assertTrue(ocr.model().item(ocr.findData("meikiocr")).isEnabled())
+        self.assertTrue(audio.model().item(audio.findData("parakeet")).isEnabled())
+        self.assertTrue(translation.model().item(translation.findData("hdtrans")).isEnabled())
 
 
 if __name__ == "__main__":

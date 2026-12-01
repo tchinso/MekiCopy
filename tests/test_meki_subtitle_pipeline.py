@@ -169,6 +169,60 @@ class MekiSubtitlePipelineTests(unittest.TestCase):
             self.assertTrue((root / "video.ja.srt").is_file())
             self.assertIn("[번역 실패]", destination.read_text(encoding="utf-8-sig"))
 
+    def test_english_and_chinese_source_only_output_has_correct_suffix_and_timestamps(self) -> None:
+        for language, text in (("en", "Hello world!"), ("zh", "你好，世界！")):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                destination = root / "video.ko.srt"
+                with self._recognized_video(root, [(0.25, 1.5, text)]) as (source, tools):
+                    summary = pipeline.process_video(
+                        source, destination, media_tools=tools,
+                        source_language=language, translate_to_korean=False,
+                    )
+                self.assertEqual(summary.source_language, language)
+                self.assertEqual(summary.output_path, root / f"video.{language}.srt")
+                self.assertEqual(summary.output_path.read_text(encoding="utf-8-sig"),
+                                 f"1\n00:00:00,250 --> 00:00:01,500\n{text}\n")
+                self.assertFalse(destination.exists())
+
+    def test_partial_translation_keeps_complete_english_and_chinese_checkpoints(self) -> None:
+        import io
+        import json
+
+        for language, texts in (("en", ("First line", "Second line")),
+                                ("zh", ("第一行", "第二行"))):
+            with self.subTest(language=language), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                korean = root / "video.ko.srt"
+                checkpoint = root / f"video.{language}.srt"
+                requests = []
+
+                def reply(request, **_kwargs):
+                    requests.append(json.loads(request.data))
+                    if requests[-1]["text"] == texts[1]:
+                        raise RuntimeError("translation failed")
+                    return io.BytesIO(json.dumps({"ok": True, "text": "첫 줄"}).encode("utf-8"))
+
+                cues = [(0.0, 1.0, texts[0]), (1.0, 2.0, texts[1])]
+                with (
+                    self._recognized_video(root, cues) as (source, tools),
+                    mock.patch.object(pipeline, "urlopen", side_effect=reply),
+                    mock.patch.object(pipeline.time, "sleep"),
+                ):
+                    summary = pipeline.process_video(
+                        source, korean, media_tools=tools, source_language=language,
+                        translation_url="http://127.0.0.1:6996",
+                    )
+                self.assertEqual(summary.source_language, language)
+                self.assertEqual((summary.recognized, summary.translated, summary.translation_failures), (2, 1, 1))
+                self.assertEqual([item["sourceLanguage"] for item in requests], [language] * 3)
+                self.assertEqual([item["text"] for item in requests], [texts[0], texts[1], texts[1]])
+                self.assertEqual(len({item["contextOwner"] for item in requests}), 1)
+                original_text = checkpoint.read_text(encoding="utf-8-sig")
+                self.assertLess(original_text.index(texts[0]), original_text.index(texts[1]))
+                self.assertIn(f"첫 줄\n\n2\n00:00:01,000 --> 00:00:02,000\n[번역 실패] {texts[1]}",
+                              korean.read_text(encoding="utf-8-sig"))
+
     def test_failed_korean_publication_preserves_japanese_checkpoint(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -461,6 +515,7 @@ class MekiSubtitleIntegrationTests(unittest.TestCase):
                 input_entry=SimpleNamespace(text=lambda: str(source)),
                 output_entry=SimpleNamespace(text=lambda: str(root / "output.srt"), setText=mock.Mock()),
                 skip_translation_check=SimpleNamespace(isChecked=lambda: False),
+                _source_language=lambda: "ja",
                 _start_hytrans=start_hytrans,
             )
             MekiSubtitleWindow._start(window)

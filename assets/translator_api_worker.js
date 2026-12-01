@@ -1,7 +1,12 @@
 // Browser Translator API runs in this document, not in a Web Worker.
 // API shape: https://learn.microsoft.com/en-us/microsoft-edge/web-platform/translator-api
-const DEFAULT_PAIR = Object.freeze({ sourceLanguage: "ja", targetLanguage: "ko" });
-const MANUAL_ACTIVATION = /(?:\?|&)manual=1(?:&|$)/.test(location.search || "");
+const parameters = new URLSearchParams(location.search);
+const selectedSource = parameters.get("sourceLanguage");
+const DEFAULT_PAIR = Object.freeze({
+  sourceLanguage: ["ja", "en", "zh"].includes(selectedSource) ? selectedSource : "ja",
+  targetLanguage: "ko",
+});
+const MANUAL_ACTIVATION = parameters.get("manual") === "1";
 const AVAILABILITY_TIMEOUT_MS = 30_000;
 const MODEL_IDLE_TIMEOUT_MS = 120_000;
 const ACTIVATION_TIMEOUT_MS = MANUAL_ACTIVATION ? 5 * 60_000 : 30_000;

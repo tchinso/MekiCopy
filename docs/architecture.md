@@ -31,14 +31,14 @@ MekiCopy는 PySide6 본체와 별도 프로세스로 실행하는 번역·표시
 
 | 도구 | 역할 | 기본 포트 |
 |---|---|---|
-| HYTrans | 일본어 → 한국어 번역 | 6996 |
+| HYTrans | 일본어·영어·중국어 → 한국어 번역 | 6996 |
 | MekiOverlayer | 번역 결과 표시 | 6997 |
 | MekiAudioCapture | 시스템 음성 녹음·인식 | 6998 |
 | MekiScript | 원문·번역 대본 표시 | 6999 |
 
 - 화면: 확정 영역 캡처 → OCR → 클립보드, 또는 HYTrans → MekiOverlayer.
-- 음성: WASAPI loopback → VAD → 일본어 STT → MekiScript 원문 → HYTrans → MekiScript 번역.
-- 영상: FFmpeg 오디오 추출 → FAST VAD → 일본어 STT → HYTrans → SRT. 녹음과 영상은 `meki_subtitle_vad.py`의 NyanKat 방식 경계 추적기와 공용 VAD 모델을 사용합니다.
+- 음성: WASAPI loopback → VAD → 선택한 언어 STT → MekiScript 원문 → HYTrans → MekiScript 번역.
+- 영상: FFmpeg 오디오 추출 → FAST VAD → 선택한 언어 STT → HYTrans → SRT. 녹음과 영상은 `meki_subtitle_vad.py`의 NyanKat 방식 경계 추적기와 공용 VAD 모델을 사용합니다.
 
 OCR 작업은 겹쳐 실행하지 않습니다. MSS 캡처는 작업 스레드에 맞는 캡처 인스턴스를 사용합니다. Qt 위젯은 GUI 스레드에서 다루며 백그라운드 작업 결과는 큐에 넣은 Qt 시그널로 전달합니다. `QtTaskRunner`는 창당 동시 작업 4개와 대기 작업 8개까지 처리합니다. Windows 이벤트 콜백은 상태를 기록하고 Qt 타이머가 UI 변경을 수행합니다.
 
@@ -62,7 +62,7 @@ OCR 작업은 겹쳐 실행하지 않습니다. MSS 캡처는 작업 스레드�
 중복 비교 기준은 마지막으로 복사 또는 번역·표시에 성공한 원문입니다.
 
 - 공백과 줄바꿈을 정리한 문자열이 같으면 중복입니다.
-- 문자열이 달라도 양쪽에 일본어 문자가 각각 15자 이상이고 레벤슈타인 유사도가 92% 이상이면 중복입니다.
+- 일본어 모드에서는 양쪽에 일본어 문자가 각각 15자 이상이고 레벤슈타인 유사도가 92% 이상이면 중복입니다. 영어·중국어 모드에서는 공백을 정규화한 문자열이 같을 때 중복입니다.
 - 숫자·문장부호를 보존하며, 비교용 정규화는 복사·번역 원문을 바꾸지 않습니다.
 - 중복은 번역 요청 전에 판단하고 실패한 원문은 다음 주기에 재시도합니다.
 

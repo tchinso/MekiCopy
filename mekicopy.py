@@ -101,6 +101,7 @@ from mekicopy_settings import (
     load_detached_geometry,
     load_detached_region,
     load_settings,
+    normalize_language_settings,
     parse_detached_geometry,
     save_bookmarks,
     save_detached_geometry,
@@ -400,17 +401,24 @@ class DetachedOcrButtonApp:
         overlayer_url = f"http://127.0.0.1:{settings.overlayer_port}"
         overlayer_config = overlay_config_payload(settings, include_debug_log=False)
 
+        def obsolete() -> bool:
+            return self.settings.source_language != settings.source_language
+
         def operation() -> str:
-            text = recognize_image(image)
+            text = recognize_image(image, ocr_engine=settings.ocr_engine, source_language=settings.source_language)
             if text.strip():
                 # A realtime session may have started while this manual OCR ran.
-                if detached_translation_locked(mekicopy_settings.STATE_DIR / REALTIME_STATE_FILENAME):
+                if (load_settings().source_language != settings.source_language
+                        or detached_translation_locked(mekicopy_settings.STATE_DIR / REALTIME_STATE_FILENAME)):
                     return ""
                 request_translation_and_show(
                     text,
                     hytrans_url=hytrans_url,
                     overlayer_url=overlayer_url,
                     overlayer_config=overlayer_config,
+                    source_language=settings.source_language,
+                    is_cancelled=obsolete,
+                    wait_for_display=True,
                 )
             return text
 
@@ -430,6 +438,8 @@ class DetachedOcrButtonApp:
         def on_error(exc: Exception) -> None:
             self._ocr_progress_text = ""
             self._refresh_realtime_lock()
+            if obsolete():
+                return
             _log_runtime_error("detached_translate", exc)
             detail = str(exc)
             if isinstance(exc, urllib.error.HTTPError):
@@ -745,8 +755,8 @@ class MainWindow(TimerHost, QWidget):
         picker.addWidget(title)
         self.workflow_buttons: dict[str, RoundedButton] = {}
         for mode, label in (
-            ("screen", "화면에 나오는 일본어 번역"),
-            ("audio", "스피커에서 나오는 일본어 음성 번역"),
+            ("screen", "화면에 나오는 텍스트 번역"),
+            ("audio", "스피커에서 나오는 음성 번역"),
             ("subtitle", "영상 파일의 한국어 자막 생성"),
         ):
             button = RoundedButton(
@@ -929,10 +939,11 @@ class MainWindow(TimerHost, QWidget):
             0 if immediately else TRANSLATION_STATUS_POLL_MS, self._poll_translation_status,
         )
 
-    def _translation_status_target(self) -> tuple[str, str, str, str, subprocess.Popen | None]:
+    def _translation_status_target(self) -> tuple[str, str, str, str, str, subprocess.Popen | None]:
         return (
             self._hytrans_base_url(), normalize_backend(self.settings.hytrans_backend),
-            self.settings.hytrans_model_id, self._hytrans_config_fingerprint, self.hytrans_process,
+            self.settings.hytrans_model_id, self.settings.source_language, self._hytrans_config_fingerprint,
+            self.hytrans_process,
         )
 
     def _poll_translation_status(self) -> None:
@@ -945,7 +956,7 @@ class MainWindow(TimerHost, QWidget):
                 or not self.isVisible() or self.isMinimized()):
             return
         target = self._translation_status_target()
-        url, backend, model_id, _, process = target
+        url, backend, model_id, _, _, process = target
         if backend == "hdtrans":
             self._translation_status_last_target = None
             self._set_translation_status("")
@@ -990,7 +1001,7 @@ class MainWindow(TimerHost, QWidget):
         title = self._add_tab_label(frame, "영상 자막 생성", role="accent")
         title.setFont(make_font(("Malgun Gothic", 14, "bold")))
         self._add_tab_label(
-            frame, "영상 파일의 일본어 음성을 인식하고 번역해 한국어 자막 파일을 만듭니다.",
+            frame, "영상 파일의 음성을 인식하고 번역해 한국어 자막 파일을 만듭니다.",
             role="muted",
         )
         self._add_tab_button(
@@ -1838,6 +1849,7 @@ class MainWindow(TimerHost, QWidget):
     def _audio_capture_config_payload(self) -> dict:
         return {
             "sttModel": self.settings.audio_stt_model,
+            "sourceLanguage": self.settings.source_language,
             "precision": self.settings.audio_stt_precision,
             "preset": self.settings.audio_chunk_preset,
             "scriptUrl": self._script_base_url(),
@@ -1993,6 +2005,7 @@ class MainWindow(TimerHost, QWidget):
         command += [
             "--port", str(self.settings.audio_capture_port),
             "--stt-model", str(cfg["sttModel"]),
+            "--source-language", str(cfg["sourceLanguage"]),
             "--precision", str(cfg["precision"]),
             "--preset", str(cfg["preset"]),
             "--script-url", str(cfg["scriptUrl"]),
@@ -2106,6 +2119,7 @@ class MainWindow(TimerHost, QWidget):
             if (
                 str(health.get("backend") or "local") != backend
                 or health.get("model") != expected_model
+                or health.get("sourceLanguage", "ja") != self.settings.source_language
                 or (backend == "local" and health.get("dtype") != expected_profile.dtype)
             ):
                 return self._begin_hytrans_restart(
@@ -2193,6 +2207,8 @@ class MainWindow(TimerHost, QWidget):
             profile.key,
             "--backend",
             backend,
+            "--source-language",
+            self.settings.source_language,
             "--api-config",
             str(api_settings_path()),
         ]
@@ -2541,7 +2557,7 @@ class MainWindow(TimerHost, QWidget):
             return
         ports = (self.settings.hytrans_port, self.settings.overlayer_port)
         config_fingerprint = (self.settings.hytrans_backend, self.settings.hytrans_model_id,
-                              self._hytrans_config_fingerprint)
+                              self.settings.source_language, self._hytrans_config_fingerprint)
         processes = self._realtime_process_snapshot()
 
         def probe():
@@ -2558,7 +2574,7 @@ class MainWindow(TimerHost, QWidget):
             if (self._closing or ports != (self.settings.hytrans_port, self.settings.overlayer_port)
                     or processes != self._realtime_process_snapshot()
                     or config_fingerprint != (self.settings.hytrans_backend, self.settings.hytrans_model_id,
-                                               self._hytrans_config_fingerprint)):
+                                               self.settings.source_language, self._hytrans_config_fingerprint)):
                 return
             self._realtime_service_ports = ports
             self._realtime_service_processes = processes
@@ -2634,6 +2650,7 @@ class MainWindow(TimerHost, QWidget):
                 is_cancelled=session.cancelled.is_set,
                 wait_for_display=True,
                 context_owner=session.owner,
+                source_language=settings.source_language,
             )
 
         def operation():
@@ -2652,12 +2669,14 @@ class MainWindow(TimerHost, QWidget):
 
             def recognize() -> str:
                 image = capture_ocr_image(target.left, target.top, target.width, target.height)
-                return recognize_image(image, is_cancelled=session.cancelled.is_set)
+                return recognize_image(image, ocr_engine=settings.ocr_engine,
+                                       source_language=settings.source_language, is_cancelled=session.cancelled.is_set)
 
             result = perform_cycle(
                 recognize, session=session,
                 previous=previous if _regions_equal(target, region) else None,
                 translate=translate,
+                source_language=settings.source_language,
             )
             return replace(result, capture_target=(target, resolved_monitor, resolved_ratio))
 
@@ -2743,13 +2762,14 @@ class MainWindow(TimerHost, QWidget):
         overlayer_config = overlay_config_payload(settings)
 
         def operation() -> str:
-            text = recognize_image(image)
+            text = recognize_image(image, ocr_engine=settings.ocr_engine, source_language=settings.source_language)
             if text.strip():
                 request_translation_and_show(
                     text,
                     hytrans_url=hytrans_url,
                     overlayer_url=overlayer_url,
                     overlayer_config=overlayer_config,
+                    source_language=settings.source_language,
                 )
             return text
 
@@ -2812,6 +2832,7 @@ class MainWindow(TimerHost, QWidget):
         self, settings: AppSettings, persist: bool, *, api_settings: ApiSettings | None = None
     ) -> bool | None:
         previous = self.settings
+        settings = normalize_language_settings(settings)
         backend = normalize_backend(settings.hytrans_backend)
         previous_api_settings = load_api_settings()
         selected_api_settings = api_settings if api_settings is not None else previous_api_settings
@@ -2830,6 +2851,26 @@ class MainWindow(TimerHost, QWidget):
             restart_reason_parts.append("model")
         if previous.hytrans_port != settings.hytrans_port:
             restart_reason_parts.append("port")
+        if previous.source_language != settings.source_language:
+            restart_reason_parts.append("source-language")
+
+        if persist and restart_reason_parts and getattr(getattr(self, "subtitle_window", None), "is_running", False):
+            messagebox.showwarning("MekiCopy", "자막 생성이 끝난 뒤 번역 설정을 변경해 주세요.",
+                                   parent=self.settings_window or self)
+            return None
+        if persist and previous.source_language != settings.source_language:
+            if self._task_runner.is_running("main_ocr"):
+                messagebox.showwarning("MekiCopy", "현재 화면 번역이 끝난 뒤 원문 언어를 변경해 주세요.",
+                                       parent=self.settings_window or self)
+                return None
+            try:
+                health = _json_request(f"http://127.0.0.1:{previous.audio_capture_port}/health", timeout=0.5)
+            except Exception:
+                health = {}
+            if health.get("app") == "MekiAudioCapture" and health.get("state") not in {"READY", "ERROR"}:
+                messagebox.showwarning("MekiCopy", "음성 녹음 및 처리가 끝난 뒤 원문 언어를 변경해 주세요.",
+                                       parent=self.settings_window or self)
+                return None
 
         if (
             persist
@@ -3063,6 +3104,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--pick-bookmark", action="store_true", help="북마크 목록에서 선택")
     parser.add_argument("--adjust-bookmark", help="북마크 영역을 불러와 미세조정 후 저장")
     parser.add_argument("--self-test-runtime", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--self-test-ocr", choices=("ppocr_v6_medium", "ppocr_v6_small", "windows"),
+                        help=argparse.SUPPRESS)
     parser.add_argument("--self-test-ui", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--self-test-tray-stress",
@@ -3123,6 +3166,11 @@ def main() -> None:
         from mekicopy_selftest import run_runtime_self_test
 
         run_runtime_self_test()
+        return
+    if args.self_test_ocr:
+        from mekicopy_selftest import run_ocr_self_test
+
+        run_ocr_self_test(args.self_test_ocr)
         return
     if args.detached_button:
         run_detached_button()

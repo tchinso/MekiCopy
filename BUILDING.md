@@ -44,7 +44,9 @@ WebGPU는 `ort-wasm-simd-threaded.asyncify.*`, CPU는 `ort-wasm-simd-threaded.*`
 
 로컬 모델 worker 문서는 COOP/COEP 헤더로 격리하여 WASM의 `SharedArrayBuffer`와 스레드 풀을 사용할 수 있게 합니다. TranslatorAPI worker 문서는 별도 응답을 유지합니다.
 
-OCR 모델 세 파일은 meikiocr가 지정한 Hugging Face 저장소의 최신 main LFS SHA-256과 대조합니다. 일본어 Parakeet `ja-35000`, 일본어 ReazonSpeech `2024-08-01`, Silero VAD는 [sherpa-onnx의 공식 asr-models 자산](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)을 사용합니다. 언어 및 인식 구조가 다른 모델은 별도 모델로 취급합니다.
+Full에서 MeikiOCR과 PP-OCRv6 medium·small 모델을 동봉합니다. PP-OCRv6는 고정된 공식 PaddlePaddle ONNX 모델을 사용하며 파일별 크기 및 SHA-256을 검증합니다. Lite는 첫 사용 시 모델을 내려받습니다. Windows OCR은 두 배포본에서 사용하는 운영체제 기능이며 필요한 언어팩은 Windows에서 설치합니다.
+
+Parakeet `ja-35000`, Cohere Transcribe `14-lang-int8-2026-04-01`, Silero VAD는 [sherpa-onnx의 공식 asr-models 자산](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models)을 사용합니다. Full용 STT 자산은 소스 실행 중 해당 모델의 첫 사용으로 `models`에 준비하거나 `-FullAssetsRoot`로 지정할 수 있습니다.
 
 ## hdTrans 고정 배포 구성
 

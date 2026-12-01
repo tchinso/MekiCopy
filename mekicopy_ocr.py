@@ -20,7 +20,7 @@ from mekicopy_capture import (
     configure_capture_runtime,
 )
 from mekicopy_companions import overlay_config_payload, request_translation_and_show
-from mekicopy_settings import load_settings
+from mekicopy_settings import AppSettings, load_settings
 from mekicopy_runtime import (
     _get_app_dir,
     _cuda_driver_is_usable,
@@ -32,9 +32,17 @@ from mekicopy_runtime import (
 from system_logging import log_debug as _system_debug
 from system_logging import log_error as _system_error
 from system_logging import is_debug_enabled as _system_debug_enabled
+from source_languages import (
+    DEFAULT_OCR_ENGINE,
+    DEFAULT_SOURCE_LANGUAGE,
+    OCR_ENGINES,
+    SOURCE_LANGUAGES,
+    supports_ocr_language,
+)
 
 _OCR_ENGINE = None
-_LAST_RECOGNITION: tuple[object, tuple[int, int], bytes, str] | None = None
+_PADDLE_OCR_ENGINE: tuple[str, object] | None = None
+_LAST_RECOGNITION: tuple[object, str, tuple[int, int], bytes, str] | None = None
 _ORT_PRELOAD_READY = False
 _ORT_GPU_RUNTIME_AVAILABLE = False
 _OCR_PROGRESS: deque[tuple[str, Callable[[], bool] | None]] = deque(maxlen=1)
@@ -87,7 +95,7 @@ def _publish_ocr_progress(message: str, is_cancelled: Callable[[], bool] | None 
     _check_ocr_cancelled(is_cancelled)
     with _OCR_PROGRESS_LOCK:
         _OCR_PROGRESS.append((message, is_cancelled))
-    _log_runtime_message("gpu_runtime", message)
+    _log_runtime_message("ocr_runtime", message)
 
 
 def take_ocr_progress() -> str | None:
@@ -343,7 +351,47 @@ def _ocr_lock(lock, is_cancelled: Callable[[], bool] | None):
         lock.release()
 
 
-def recognize_image(image: Image.Image, *, is_cancelled: Callable[[], bool] | None = None) -> str:
+def _get_ppocr_engine(ocr_engine: str, is_cancelled: Callable[[], bool] | None):
+    from mekicopy_ppocr import PaddleOcrEngine, ensure_ppocr_models
+
+    def progress(message: str) -> None:
+        _publish_ocr_progress(message, is_cancelled)
+
+    def check_cancel() -> None:
+        _check_ocr_cancelled(is_cancelled)
+
+    global _PADDLE_OCR_ENGINE
+    if _PADDLE_OCR_ENGINE is None or _PADDLE_OCR_ENGINE[0] != ocr_engine:
+        model_dir = ensure_ppocr_models(
+            ocr_engine,
+            bundled_roots=(
+                Path(_get_app_dir()) / "runtime_models",
+                Path(_get_resource_dir()) / "runtime_models",
+            ),
+            progress=progress,
+            check_cancel=check_cancel,
+        )
+        allow_cuda = _preload_onnxruntime_gpu_dlls(is_cancelled)
+        try:
+            engine = PaddleOcrEngine(model_dir, allow_cuda=allow_cuda)
+        except Exception as exc:
+            if not allow_cuda:
+                raise
+            _log_runtime_error("create_cuda_ppocr_engine", exc)
+            check_cancel()
+            engine = PaddleOcrEngine(model_dir)
+        check_cancel()
+        _PADDLE_OCR_ENGINE = ocr_engine, engine
+    return _PADDLE_OCR_ENGINE[1]
+
+
+def recognize_image(
+    image: Image.Image,
+    *,
+    ocr_engine: str = DEFAULT_OCR_ENGINE,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> str:
     """Recognize a capture, reusing successful inference for an identical frame."""
     global _LAST_RECOGNITION
     try:
@@ -353,19 +401,39 @@ def recognize_image(image: Image.Image, *, is_cancelled: Callable[[], bool] | No
 
         if not image.width or not image.height:
             raise OcrError("captured image is empty")
+        if not supports_ocr_language(ocr_engine, source_language):
+            engine_label = OCR_ENGINES.get(ocr_engine, ocr_engine)
+            language_label = SOURCE_LANGUAGES.get(source_language, source_language)
+            raise OcrError(f"{engine_label}에서 {language_label} OCR을 사용할 수 없습니다.")
         with _ocr_lock(_OCR_RUN_LOCK, is_cancelled):
-            engine = _get_ocr_engine(is_cancelled)
+            if ocr_engine == DEFAULT_OCR_ENGINE:
+                engine = _get_ocr_engine(is_cancelled)
+            elif ocr_engine == "windows":
+                from mekicopy_windows_ocr import recognize_windows
+                engine = recognize_windows
+            else:
+                engine = _get_ppocr_engine(ocr_engine, is_cancelled)
             _check_ocr_cancelled(is_cancelled)
             rgb = image if image.mode == "RGB" else image.convert("RGB")
             pixels = rgb.tobytes("raw", "BGR")
             digest = hashlib.sha256(pixels).digest()
             previous = _LAST_RECOGNITION
-            if previous and previous[0] is engine and previous[1] == image.size and previous[2] == digest:
-                return previous[3]
+            cache_key = (source_language, image.size, digest)
+            if previous and previous[0] is engine and previous[1:4] == cache_key:
+                return previous[4]
             image_data = np.frombuffer(pixels, dtype=np.uint8).reshape(image.height, image.width, 3)
-            results = engine.run_ocr(image_data)
+            if ocr_engine == DEFAULT_OCR_ENGINE:
+                results = engine.run_ocr(image_data)
+            elif ocr_engine == "windows":
+                results = engine(image_data, source_language)
+            else:
+                def check_cancel() -> None:
+                    _check_ocr_cancelled(is_cancelled)
+
+                results = engine.run_ocr(image_data, check_cancel=check_cancel)
+            _check_ocr_cancelled(is_cancelled)
             text = postprocess_text("\n".join(line["text"] for line in results if line.get("text")))
-            _LAST_RECOGNITION = engine, image.size, digest, text
+            _LAST_RECOGNITION = engine, *cache_key, text
             return text
     except OcrError:
         raise
@@ -412,6 +480,8 @@ def ocr_region(
     width: int,
     height: int,
     parent: QWidget | None = None,
+    *,
+    settings: AppSettings | None = None,
 ) -> str | None:
     if width < MIN_SIZE_PX or height < MIN_SIZE_PX:
         messagebox.showerror("MekiCopy", "캡처 영역이 너무 작습니다.", parent=parent)
@@ -429,7 +499,12 @@ def ocr_region(
         messagebox.showwarning("MekiCopy", _capture_problem_message(result), parent=parent)
         return None
     try:
-        return recognize_image(result.image)
+        active_settings = settings if settings is not None else load_settings()
+        return recognize_image(
+            result.image,
+            ocr_engine=active_settings.ocr_engine,
+            source_language=active_settings.source_language,
+        )
     except OcrError as exc:
         messagebox.showerror("MekiCopy", f"OCR 실행 실패:\n{exc}", parent=parent)
         return None
@@ -446,7 +521,7 @@ def ocr_and_translate(
 ) -> None:
     """Translate a one-shot CLI/bookmark capture with the saved tool settings."""
     settings = load_settings()
-    text = ocr_region(left, top, width, height, parent=parent)
+    text = ocr_region(left, top, width, height, parent=parent, settings=settings)
     if text is None:
         return
     if not text.strip():
@@ -458,6 +533,7 @@ def ocr_and_translate(
             hytrans_url=f"http://127.0.0.1:{settings.hytrans_port}",
             overlayer_url=f"http://127.0.0.1:{settings.overlayer_port}",
             overlayer_config=overlay_config_payload(settings),
+            source_language=settings.source_language,
         )
     except Exception as exc:
         _log_runtime_error("ocr_and_translate", exc)

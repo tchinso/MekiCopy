@@ -31,6 +31,7 @@ from meki_subtitle_paths import MediaTools, resolve_media_tools, shared_audio_ca
 from meki_subtitle_vad import collect_subtitle_segments
 from runtime_paths import writable_app_subdir
 from process_output import iter_process_lines
+from source_languages import DEFAULT_SOURCE_LANGUAGE, SOURCE_LANGUAGES, normalize_source_language
 
 
 SAMPLE_RATE = 16_000
@@ -58,7 +59,6 @@ class SubtitleEntry:
     start_time: float
     end_time: float
     korean: str
-    japanese: str = ""
 
 
 @dataclass(frozen=True)
@@ -70,6 +70,7 @@ class SubtitleProcessSummary:
     translated: int
     translation_failures: int
     elapsed: float
+    source_language: str = DEFAULT_SOURCE_LANGUAGE
 
 
 _ASSISTANT_PREFIX = re.compile(r"^assistant\s*[:：]?\s*", re.IGNORECASE)
@@ -259,6 +260,7 @@ def prepare_stt_models(
     *,
     stt_model: str | None = None,
     precision: str = "int8",
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
     model_root: Path | None = None,
     progress: Callable[[str], None] | None = None,
 ) -> dict[str, Path]:
@@ -273,7 +275,7 @@ def prepare_stt_models(
     from audio_capture_core import ensure_models, normalize_stt_model
 
     owner_root = shared_audio_capture_app_root()
-    selected_model = normalize_stt_model(stt_model or _default_model_key())
+    selected_model = normalize_stt_model(stt_model or _default_model_key(), source_language)
     return ensure_models(
         owner_root,
         owner_root,
@@ -284,10 +286,11 @@ def prepare_stt_models(
     )
 
 
-def _remove_overlap(previous: str, current: str, limit: int = 40) -> str:
+def _remove_overlap(previous: str, current: str, limit: int = 40, *,
+                    source_language: str = DEFAULT_SOURCE_LANGUAGE) -> str:
     from audio_capture_core import remove_overlap
 
-    return remove_overlap(previous, current, limit)
+    return remove_overlap(previous, current, limit, source_language=source_language)
 
 
 def _recognize_segments(
@@ -297,6 +300,7 @@ def _recognize_segments(
     model_name: str,
     status: StatusCallback | None,
     cancel_event: Any,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ) -> list[tuple[float, float, str]]:
     items = list(segments)
     results: list[tuple[float, float, str]] = []
@@ -308,7 +312,7 @@ def _recognize_segments(
         recognizer.decode_stream(stream)
         text = str(stream.result.text).strip()
         if getattr(segment, "previous_overlap", 0):
-            text = _remove_overlap(previous_text, text)
+            text = _remove_overlap(previous_text, text, source_language=source_language)
         if text:
             # Padding and forced overlap provide ASR context. Keep that audio
             # while preventing the resulting SRT cues from sharing time.
@@ -324,7 +328,7 @@ def _recognize_segments(
         _status(
             status,
             0.38 + index / max(1, len(items)) * 0.27,
-            f"{model_name} 일본어 인식 중 ({index}/{len(items)})",
+            f"{model_name} 음성 인식 중 ({index}/{len(items)})",
         )
     return results
 
@@ -382,6 +386,7 @@ def translate_via_hytrans(
     timeout: float = DEFAULT_TRANSLATION_TIMEOUT_SECONDS,
     cancel_event: Any = None,
     context_owner: str | None = None,
+    source_language: str | None = None,
 ) -> str:
     """Translate one segment through the existing local HYTrans service."""
 
@@ -390,6 +395,8 @@ def translate_via_hytrans(
     payload = {"text": text}
     if context_owner:
         payload["contextOwner"] = context_owner
+    if source_language is not None:
+        payload["sourceLanguage"] = source_language
     data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     request = urllib.request.Request(
         endpoint,
@@ -418,6 +425,7 @@ def _translation_callable(
     *,
     translate: TranslationCallable | None,
     translation_url: str | None,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ) -> TranslationCallable | None:
     if translate is not None:
         return translate
@@ -432,6 +440,7 @@ def _translation_callable(
             timeout=timeout,
             cancel_event=cancel_event,
             context_owner=context_owner,
+            source_language=source_language,
         )
     return None
 
@@ -484,16 +493,18 @@ def write_srt_atomic(entries: Iterable[SubtitleEntry], destination: Path) -> int
     return len(blocks)
 
 
-def japanese_subtitle_path(output_path: str | Path) -> Path:
-    """Return the Japanese checkpoint beside a selected Korean output."""
-
+def subtitle_path_for_language(output_path: str | Path, language: str) -> Path:
+    """Use one language suffix for the SRT beside the selected output."""
     destination = Path(output_path)
-    name = destination.name
-    if name.lower().endswith(".ja.srt"):
-        return destination
-    if name.lower().endswith(".ko.srt"):
-        return destination.with_name(name[:-7] + ".ja.srt")
-    return destination.with_name(f"{destination.stem}.ja.srt")
+    suffix = f".{language}.srt"
+    for code in (*SOURCE_LANGUAGES, "ko"):
+        if destination.name.lower().endswith(f".{code}.srt"):
+            return destination if code == language else destination.with_name(destination.name[:-7] + suffix)
+    return destination.with_name(f"{destination.stem}{suffix}")
+
+
+def japanese_subtitle_path(output_path: str | Path) -> Path:
+    return subtitle_path_for_language(output_path, DEFAULT_SOURCE_LANGUAGE)
 
 
 def _model_label(model_key: str) -> str:
@@ -509,6 +520,7 @@ def process_video(
     *,
     stt_model: str | None = None,
     precision: str = "int8",
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
     translate: TranslationCallable | None = None,
     translation_url: str | None = None,
     translate_to_korean: bool = True,
@@ -519,14 +531,14 @@ def process_video(
     log: LogCallback | None = None,
     cancel_event: Any = None,
 ) -> SubtitleProcessSummary:
-    """Recognize Japanese, save its SRT, then optionally translate to Korean.
+    """Recognize speech, save its SRT, then optionally translate to Korean.
 
     ``translate`` takes precedence over ``translation_url``.  Supplying the
     URL is the normal embedded-MekiCopy route and therefore reuses the already
     selected HYTrans model/service rather than creating a subtitle-only copy.
-    The Japanese SRT remains available until every cue has been translated and
-    the Korean SRT has been published. With ``translate_to_korean=False``, only
-    Japanese is published and no translation callable is created or invoked.
+    The source SRT remains available until every cue has been translated and
+    the Korean SRT has been published. With ``translate_to_korean=False``, the
+    source SRT is the only output.
     Silent videos do not require either translation input and yield an empty
     SRT normally.
     """
@@ -537,19 +549,21 @@ def process_video(
     )
 
     started = time.perf_counter()
+    source_language = normalize_source_language(source_language)
+    language_label = SOURCE_LANGUAGES[source_language]
     source = Path(input_path).expanduser().resolve()
     destination = Path(output_path).expanduser().resolve()
-    japanese_destination = japanese_subtitle_path(destination)
-    if translate_to_korean and japanese_destination == destination:
-        raise ValueError("한국어 자막의 저장 경로는 .ja.srt와 다르게 지정해 주세요.")
+    source_destination = subtitle_path_for_language(destination, source_language)
+    if translate_to_korean and source_destination == destination:
+        raise ValueError(f"한국어 자막은 .{source_language}.srt와 다른 경로에 저장해 주세요.")
     if not translate_to_korean:
-        destination = japanese_destination
+        destination = source_destination
     if not source.is_file():
         raise FileNotFoundError(f"영상 파일이 없습니다: {source}")
-    if source in {destination, japanese_destination}:
+    if source in {destination, source_destination}:
         raise ValueError("입력 영상과 출력 SRT 경로가 같습니다.")
 
-    selected_model = normalize_stt_model(stt_model or _default_model_key())
+    selected_model = normalize_stt_model(stt_model or _default_model_key(), source_language)
     model_name = _model_label(selected_model)
     tools = media_tools or resolve_media_tools(
         download=True,
@@ -572,6 +586,7 @@ def process_video(
     models = prepare_stt_models(
         stt_model=selected_model,
         precision=precision,
+        source_language=source_language,
         model_root=stt_model_root,
         progress=report_stt_download,
     )
@@ -581,7 +596,7 @@ def process_video(
             f"오디오 스트림 #{media.audio_stream_index} ({media.codec_name}), "
             f"영상 길이 {media.duration:.2f}초"
         )
-        log(f"일본어 STT: {model_name}")
+        log(f"{language_label} STT: {model_name}")
 
     audio: np.memmap | None = None
     work_root = writable_app_subdir("MekiSubtitle", "work")
@@ -615,10 +630,10 @@ def process_video(
             if log:
                 log(f"FAST VAD (NyanKat-Tab): 감지 구간 {interval_count}개, 인식 구간 {len(segments)}개")
             if not segments:
-                write_srt_atomic([], japanese_destination)
+                write_srt_atomic([], source_destination)
                 if translate_to_korean:
                     write_srt_atomic([], destination)
-                    japanese_destination.unlink(missing_ok=True)
+                    source_destination.unlink(missing_ok=True)
                 _status(status, 1.0, "음성이 없어 빈 SRT를 저장했습니다.")
                 return SubtitleProcessSummary(
                     output_path=destination,
@@ -628,13 +643,15 @@ def process_video(
                     translated=0,
                     translation_failures=0,
                     elapsed=time.perf_counter() - started,
+                    source_language=source_language,
                 )
 
-            _status(status, 0.36, f"{model_name} 일본어 인식 모델을 불러오고 있습니다.")
+            _status(status, 0.36, f"{model_name} {language_label} 인식 모델을 불러오고 있습니다.")
             recognizer = create_recognizer(
                 models,
                 model_key=selected_model,
                 precision=precision,
+                source_language=source_language,
                 num_threads=_thread_count(),
             )
             try:
@@ -644,34 +661,36 @@ def process_video(
                     model_name=model_name,
                     status=status,
                     cancel_event=cancel_event,
+                    source_language=source_language,
                 )
             finally:
                 del recognizer
             # Persist the complete recognition result before cancellation or
             # any translation request can discard the only reusable transcript.
-            japanese_count = write_srt_atomic(
-                (SubtitleEntry(start, end, japanese, japanese) for start, end, japanese in results),
-                japanese_destination,
+            source_count = write_srt_atomic(
+                (SubtitleEntry(start, end, text) for start, end, text in results),
+                source_destination,
             )
             if log:
-                for start_time, end_time, japanese in results:
-                    log(f"[{start_time:.3f}–{end_time:.3f}] JA  {japanese}")
-                log(f"일본어 자막 저장: {japanese_destination}")
+                for start_time, end_time, text in results:
+                    log(f"[{start_time:.3f}–{end_time:.3f}] {source_language.upper()}  {text}")
+                log(f"{language_label} 자막 저장: {source_destination}")
             if not translate_to_korean:
-                _status(status, 1.0, f"완료: 일본어 자막 {japanese_count}개를 저장했습니다.")
+                _status(status, 1.0, f"완료: {language_label} 자막 {source_count}개를 저장했습니다.")
                 return SubtitleProcessSummary(
-                    output_path=japanese_destination,
+                    output_path=source_destination,
                     media_duration=media.duration,
                     vad_intervals=interval_count,
                     recognized=len(results),
                     translated=0,
                     translation_failures=0,
                     elapsed=time.perf_counter() - started,
+                    source_language=source_language,
                 )
             if not results:
                 count = write_srt_atomic([], destination)
-                japanese_destination.unlink(missing_ok=True)
-                _status(status, 1.0, "인식된 일본어가 없어 빈 SRT를 저장했습니다.")
+                source_destination.unlink(missing_ok=True)
+                _status(status, 1.0, "인식된 음성이 없어 빈 SRT를 저장했습니다.")
                 return SubtitleProcessSummary(
                     output_path=destination,
                     media_duration=media.duration,
@@ -680,15 +699,17 @@ def process_video(
                     translated=count,
                     translation_failures=0,
                     elapsed=time.perf_counter() - started,
+                    source_language=source_language,
                 )
 
-            translator = _translation_callable(translate=translate, translation_url=translation_url)
+            translator = _translation_callable(translate=translate, translation_url=translation_url,
+                                               source_language=source_language)
             if translator is None:
                 raise RuntimeError("HYTrans가 준비되지 않았습니다. HYTrans를 먼저 실행해 주세요.")
             _status(status, 0.66, "HYTrans로 한국어 번역을 시작합니다.")
             entries: list[SubtitleEntry] = []
             failures = 0
-            for index, (start_time, end_time, japanese) in enumerate(results, 1):
+            for index, (start_time, end_time, source_text) in enumerate(results, 1):
                 _check_cancel(cancel_event)
                 _status(
                     status,
@@ -702,7 +723,7 @@ def process_video(
                         translated = _clean_translation(
                             _call_translation(
                                 translator,
-                                japanese,
+                                source_text,
                                 timeout=translation_timeout,
                                 cancel_event=cancel_event,
                             )
@@ -718,7 +739,7 @@ def process_video(
                             time.sleep(0.2)
                 if not translated:
                     failures += 1
-                    translated = f"[번역 실패] {japanese}"
+                    translated = f"[번역 실패] {source_text}"
                     if log:
                         log(f"번역 실패: {last_error}")
                 elif log:
@@ -728,14 +749,13 @@ def process_video(
                         start_time=start_time,
                         end_time=end_time,
                         korean=translated,
-                        japanese=japanese,
                     )
                 )
 
             _check_cancel(cancel_event)
             count = write_srt_atomic(entries, destination)
             if not failures:
-                japanese_destination.unlink(missing_ok=True)
+                source_destination.unlink(missing_ok=True)
             _status(status, 1.0, f"완료: 한국어 자막 {count}개를 저장했습니다.")
             return SubtitleProcessSummary(
                 output_path=destination,
@@ -745,6 +765,7 @@ def process_video(
                 translated=count - failures,
                 translation_failures=failures,
                 elapsed=time.perf_counter() - started,
+                source_language=source_language,
             )
         finally:
             if isinstance(audio, np.memmap):

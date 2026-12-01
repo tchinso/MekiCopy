@@ -186,7 +186,7 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         self.window.skip_translation_check.setChecked(True)
         self.assertEqual(self.window.output_entry.text(), "video.ja.srt")
         self.assertIn("일본어", self.window.start_button.text())
-        self.assertEqual(self.window.translation_model_label.text(), "사용하지 않음 · 일본어 SRT만 생성")
+        self.assertEqual(self.window.translation_model_label.text(), "일본어 SRT만 생성")
         self.window.skip_translation_check.setChecked(False)
         self.assertEqual(self.window.output_entry.text(), "video.ko.srt")
         self.assertIn("한국어", self.window.start_button.text())

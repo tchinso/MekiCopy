@@ -10,6 +10,7 @@ from build_runtime_data import qt_license_data, ssl_runtime_data, without_window
 # Optional native libraries and models are attached only to Full. Both
 # distributions retain the same application executable and Python modules.
 datas = [('MekiCopy.ico', '.'), ('assets/gpu_runtime_manifest.json', 'assets')]
+datas += [('assets/licenses/PaddleOCR/*.txt', 'licenses/PaddleOCR')]
 datas += ssl_runtime_data() + qt_license_data()
 binaries = []
 hiddenimports = [
@@ -21,7 +22,9 @@ hiddenimports = [
     'onnxruntime.capi.onnxruntime_pybind11_state',
 ]
 datas += collect_data_files('huggingface_hub')
+datas += collect_data_files('winrt', includes=['**/_table.pywinrt'])
 datas += copy_metadata('meikiocr')
+datas += copy_metadata('winrt-runtime')
 # OpenCV discovers its binary extension and FFmpeg helper at runtime. Collect
 # the complete package explicitly instead of relying only on PyInstaller's
 # optional hook discovery.

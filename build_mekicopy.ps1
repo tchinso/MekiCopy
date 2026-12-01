@@ -661,9 +661,13 @@ import soundcard
 import typer
 import uvicorn
 import cv2
+import yaml
+from winrt.windows.media.ocr import OcrEngine
 from importlib.util import find_spec
 if not callable(getattr(sherpa_onnx.OfflineRecognizer, "from_nemo_ctc", None)):
     raise SystemExit("sherpa-onnx does not provide OfflineRecognizer.from_nemo_ctc")
+if not callable(getattr(sherpa_onnx.OfflineRecognizer, "from_cohere_transcribe", None)):
+    raise SystemExit("sherpa-onnx does not provide OfflineRecognizer.from_cohere_transcribe")
 app = QApplication([])
 window = QWidget()
 window.winId()
@@ -764,10 +768,11 @@ for repo_id, filename in missing_models:
     print(f"Prepared model: {target}")
 '@
     Invoke-CheckedPythonScript $prepareModels
+    Invoke-CheckedPython @(".\mekicopy_ppocr.py", "--prepare", (Join-Path $PSScriptRoot "models"))
 }
 
 # Lite packages intentionally omit VAD/STT models. The default Parakeet NeMo
-# CTC model (or optional ReazonSpeech) is downloaded into the shared
+# CTC model (or Cohere Transcribe) is downloaded into the shared
 # MekiAudioCapture/models location on first use and reused afterwards.
 # MekiSubtitle points at exactly that cache instead of publishing model copies.
 
@@ -883,6 +888,13 @@ if ($PackageFlavor -eq "Full") {
         -SourceRoot (Join-Path $PSScriptRoot "runtime_models\meikiocr") `
         -TargetRoot (Join-Path $mekiCopyRoot "_internal\runtime_models\meikiocr") `
         -Description "MeikiOCR models"
+    foreach ($ocrFolder in @("ppocr_v6_medium", "ppocr_v6_small")) {
+        Copy-ReleaseTree `
+            -SourceRoot (Join-Path $PSScriptRoot "models\$ocrFolder") `
+            -TargetRoot (Join-Path $mekiCopyRoot "_internal\runtime_models\$ocrFolder") `
+            -Description $ocrFolder
+    }
+    Invoke-CheckedPython @(".\mekicopy_ppocr.py", "--verify", (Join-Path $mekiCopyRoot "_internal\runtime_models"))
 }
 $expectedExecutables = @($mekiCopyExe, $hyTransExe, $overlayerExe, $scriptExe, $audioCaptureExe)
 foreach ($exe in $expectedExecutables) {
@@ -1057,9 +1069,9 @@ if ($PackageFlavor -eq "Full") {
             Description = "Parakeet NeMo CTC STT model"
         },
         @{
-            SourceRelative = "reazonspeech-ja"
-            TargetRelative = "MekiAudioCapture\models\reazonspeech-ja"
-            Description = "ReazonSpeech STT model"
+            SourceRelative = "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01"
+            TargetRelative = "MekiAudioCapture\models\sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01"
+            Description = "Cohere Transcribe STT model"
         },
         @{
             SourceRelative = "vad"
@@ -1090,6 +1102,10 @@ if ($PackageFlavor -eq "Full") {
             -TargetRoot (Join-Path $distRoot $asset.TargetRelative) `
             -Description $asset.Description
     }
+    Copy-ReleaseTree `
+        -SourceRoot (Join-Path $PSScriptRoot "assets\licenses\CohereTranscribe") `
+        -TargetRoot (Join-Path $audioCaptureRoot "models\sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01") `
+        -Description "Cohere Transcribe model license"
 
     $magpieSearchRoots = @()
     if ($FullMagpieRoot) {
@@ -1162,6 +1178,7 @@ if (-not $SkipSmokeTests) {
     Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-runtime")
     if (-not $ReuseLiteBuild) {
         Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-ui")
+        Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-ocr", "windows")
         if ($SkipTrayStressTest) {
             Write-Warning "Tray stress test explicitly skipped; this exclusion is recorded in build-manifest.json."
         }
@@ -1190,7 +1207,7 @@ if (-not $SkipSmokeTests) {
     $plamoPort = Get-FreeTcpPort
     Invoke-HealthSmokeTest `
         -ExePath $hyTransExe `
-        -Arguments @("--port", "$plamoPort", "--model", "plamo3", "--no-browser") `
+        -Arguments @("--port", "$plamoPort", "--model", "plamo3", "--source-language", "zh", "--no-browser") `
         -Port $plamoPort `
         -ExpectedConfig @{
             modelKey = "plamo3"
@@ -1198,6 +1215,7 @@ if (-not $SkipSmokeTests) {
             dtype = "q4f16"
             hasLocalWasm = $true
             modelMode = $expectedHyTransModelMode
+            sourceLanguage = "zh"
         } `
         -GracefulShutdown
 
@@ -1205,13 +1223,14 @@ if (-not $SkipSmokeTests) {
         $translatorApiPort = Get-FreeTcpPort
         Invoke-HealthSmokeTest `
             -ExePath $hyTransExe `
-            -Arguments @("--port", "$translatorApiPort", "--backend", "translator_api", "--no-browser") `
+            -Arguments @("--port", "$translatorApiPort", "--backend", "translator_api", "--source-language", "en", "--no-browser") `
             -Port $translatorApiPort `
             -ExpectedConfig @{
                 backend = "translator_api"
                 modelId = "Browser Translator API"
                 dtype = "browser"
                 modelMode = "on-device"
+                sourceLanguage = "en"
             } `
             -GracefulShutdown
     }
@@ -1240,6 +1259,8 @@ if (-not $SkipSmokeTests) {
             $audioPort
     }
     if ($PackageFlavor -eq "Full") {
+        Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-ocr", "ppocr_v6_medium")
+        Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-ocr", "ppocr_v6_small")
         Invoke-ExeSmokeTest $hyTransExe @("--self-test-hdtrans")
         $nativePort = Get-FreeTcpPort
         Invoke-HealthSmokeTest `
@@ -1259,11 +1280,9 @@ if (-not $SkipSmokeTests) {
         # retains its first-use download path instead.
         Invoke-ExeSmokeTest $audioCaptureExe @("--self-test-models")
         Invoke-ExeSmokeTest `
-            $audioCaptureExe `
-            @("--self-test-models", "--stt-model", "reazonspeech", "--precision", "int8")
-        Invoke-ExeSmokeTest `
-            $audioCaptureExe `
-            @("--self-test-models", "--stt-model", "reazonspeech", "--precision", "fp32")
+            -ExePath $audioCaptureExe `
+            -Arguments @("--self-test-models", "--stt-model", "cohere", "--source-language", "en") `
+            -TimeoutSeconds 900
     }
 }
 

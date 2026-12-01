@@ -1,0 +1,9 @@
+Cohere Transcribe
+Original model by Cohere Labs
+https://huggingface.co/CohereLabs/cohere-transcribe-03-2026
+
+ONNX conversion and INT8 quantization by the sherpa-onnx project
+https://huggingface.co/csukuangfj2/sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01
+https://k2-fsa.github.io/sherpa/onnx/cohere_transcribe/pretrained.html
+
+Distributed under the Apache License, Version 2.0.

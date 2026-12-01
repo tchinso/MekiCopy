@@ -17,38 +17,37 @@ from typing import Callable, Iterable
 import numpy as np
 
 from runtime_paths import exclusive_file_lock, fallback_app_data_dirs
+from source_languages import DEFAULT_SOURCE_LANGUAGE
 
 
 INTERNAL_SAMPLE_RATE = 16_000
 CAPTURE_SAMPLE_RATE = 48_000
 PARAKEET_MODEL_DIRECTORY = "sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8"
-REAZONSPEECH_MODEL_DIRECTORY = "reazonspeech-ja"
+COHERE_MODEL_DIRECTORY = "sherpa-onnx-cohere-transcribe-14-lang-int8-2026-04-01"
 PARAKEET_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
     "sherpa-onnx-nemo-parakeet-tdt_ctc-0.6b-ja-35000-int8.tar.bz2"
 )
-REAZONSPEECH_ARCHIVE_URL = (
+COHERE_ARCHIVE_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
-    "sherpa-onnx-zipformer-ja-reazonspeech-2024-08-01.tar.bz2"
+    f"{COHERE_MODEL_DIRECTORY}.tar.bz2"
 )
 SILERO_VAD_URL = (
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/"
     "silero_vad.onnx"
 )
-REAZONSPEECH_FILES = (
+COHERE_FILES = (
     "tokens.txt",
-    "encoder-epoch-99-avg-1.onnx",
-    "decoder-epoch-99-avg-1.onnx",
-    "joiner-epoch-99-avg-1.onnx",
-    "encoder-epoch-99-avg-1.int8.onnx",
-    "joiner-epoch-99-avg-1.int8.onnx",
+    "encoder.int8.onnx",
+    "encoder.int8.onnx.data",
+    "decoder.int8.onnx",
 )
 PARAKEET_FILES = ("tokens.txt", "model.int8.onnx")
 
 
 @dataclass(frozen=True)
 class SttModel:
-    """Description of an offline Japanese STT model shared by companion apps."""
+    """Description of an offline STT model shared by companion apps."""
 
     key: str
     label: str
@@ -56,6 +55,7 @@ class SttModel:
     asset_directory: str
     architecture: str
     supports_fp32: bool
+    languages: tuple[str, ...]
     archive_url: str
     archive_filename: str
     required_files: tuple[str, ...]
@@ -70,22 +70,24 @@ STT_MODELS: dict[str, SttModel] = {
         asset_directory=PARAKEET_MODEL_DIRECTORY,
         architecture="nemo_ctc",
         supports_fp32=False,
+        languages=("ja",),
         archive_url=PARAKEET_ARCHIVE_URL,
         archive_filename="parakeet-tdt-ctc.tar.bz2",
         required_files=PARAKEET_FILES,
         test_wav_suffix="test_wavs/test_ja_1.wav",
     ),
-    "reazonspeech": SttModel(
-        key="reazonspeech",
-        label="ReazonSpeech 일본어 (INT8 / FP32)",
-        status_name="ReazonSpeech",
-        asset_directory=REAZONSPEECH_MODEL_DIRECTORY,
-        architecture="transducer",
-        supports_fp32=True,
-        archive_url=REAZONSPEECH_ARCHIVE_URL,
-        archive_filename="reazonspeech.tar.bz2",
-        required_files=REAZONSPEECH_FILES,
-        test_wav_suffix="test_wavs/1.wav",
+    "cohere": SttModel(
+        key="cohere",
+        label="Cohere Transcribe (sherpa-onnx, INT8)",
+        status_name="Cohere Transcribe",
+        asset_directory=COHERE_MODEL_DIRECTORY,
+        architecture="cohere_transcribe",
+        supports_fp32=False,
+        languages=("ja", "en", "zh"),
+        archive_url=COHERE_ARCHIVE_URL,
+        archive_filename="cohere-transcribe.tar.bz2",
+        required_files=COHERE_FILES,
+        test_wav_suffix="test_wavs/en.wav",
     ),
 }
 DEFAULT_STT_MODEL = "parakeet"
@@ -96,23 +98,19 @@ DEFAULT_STT_MODEL = "parakeet"
 MODEL_FILE_SIZES = {
     f"{PARAKEET_MODEL_DIRECTORY}/tokens.txt": 28_557,
     f"{PARAKEET_MODEL_DIRECTORY}/model.int8.onnx": 655_542_604,
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/tokens.txt": 45_754,
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/encoder-epoch-99-avg-1.onnx": 592_347_848,
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/decoder-epoch-99-avg-1.onnx": 11_767_836,
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/joiner-epoch-99-avg-1.onnx": 10_720_115,
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/encoder-epoch-99-avg-1.int8.onnx": 154_670_139,
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/joiner-epoch-99-avg-1.int8.onnx": 2_696_970,
+    f"{COHERE_MODEL_DIRECTORY}/tokens.txt": 207_437,
+    f"{COHERE_MODEL_DIRECTORY}/encoder.int8.onnx": 3_090_822,
+    f"{COHERE_MODEL_DIRECTORY}/encoder.int8.onnx.data": 2_731_503_072,
+    f"{COHERE_MODEL_DIRECTORY}/decoder.int8.onnx": 153_250_705,
     "vad/silero_vad.onnx": 643_854,
 }
 MODEL_FILE_HASHES = {
     f"{PARAKEET_MODEL_DIRECTORY}/tokens.txt": "732f64c53909f2620c713f4106b487d92e6f54a6915b3cd3d1dbd32f9f4f392a",
     f"{PARAKEET_MODEL_DIRECTORY}/model.int8.onnx": "3addd00ef5bd1742078389e540b77394e4a508bdf2f4c9ad1b4a76d93e76598e",
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/tokens.txt": "2c3ac659818a48a0c04010e0593bbc4d7c8a24a054340b01131499c05fd52def",
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/encoder-epoch-99-avg-1.onnx": "ecdb0b771e16104aaf8e579cb3c1e32fbd589eb641c5946d82b615bd366c5f96",
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/decoder-epoch-99-avg-1.onnx": "58b18211ae06265466bfa17172dab574df94f76c8bcb61a3640c28ba860e4124",
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/joiner-epoch-99-avg-1.onnx": "d38a81d1191c9ed6de6a1719503692e07e3e973e2364adde0abae5eaaded1174",
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/encoder-epoch-99-avg-1.int8.onnx": "2c7bd08a8a99f9ddd0d9e458456577b1f6279214e51426f114f9eced44c54e1d",
-    f"{REAZONSPEECH_MODEL_DIRECTORY}/joiner-epoch-99-avg-1.int8.onnx": "49cc7ea1d3d35a40a27442db5e89996da64bf0e683a903dce76e99e57a12e4de",
+    f"{COHERE_MODEL_DIRECTORY}/tokens.txt": "013ede043ae2480e3a9205cc34550d9686100cc682bacc90f702facdfbb93035",
+    f"{COHERE_MODEL_DIRECTORY}/encoder.int8.onnx": "cf704f8cfa90e3f0a76f9ffc05998bdf00ba9ae983192c14a85a3a5eb008b367",
+    f"{COHERE_MODEL_DIRECTORY}/encoder.int8.onnx.data": "bcf1b7148c8518ae52df1ad2d2fc2b4e89261ea23e6c874eef1d9f55bcbaa4a3",
+    f"{COHERE_MODEL_DIRECTORY}/decoder.int8.onnx": "8372ca6c8ff4db8b916ca3592f5c757a715e691b9edec751ba19b29fc854baf9",
     "vad/silero_vad.onnx": "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
 }
 
@@ -191,7 +189,7 @@ class STTResult:
     start_time: float
     end_time: float
     duration: float
-    text_ja: str
+    text: str
     is_forced_cut: bool
     stt_latency: float
 
@@ -211,10 +209,17 @@ def get_stt_model(model_key: str) -> SttModel:
         ) from exc
 
 
-def normalize_stt_model(value: str) -> str:
-    """Normalize persisted/UI input, falling back to the default STT model."""
-    key = str(value).lower()
-    return key if key in STT_MODELS else DEFAULT_STT_MODEL
+def supports_stt_language(model_key: str, source_language: str) -> bool:
+    model = STT_MODELS.get(str(model_key).strip().lower())
+    return model is not None and source_language in model.languages
+
+
+def normalize_stt_model(value: str, source_language: str = DEFAULT_SOURCE_LANGUAGE) -> str:
+    """Resolve persisted preferences to a model that supports the selected language."""
+    key = str(value).strip().lower()
+    if supports_stt_language(key, source_language):
+        return key
+    return "cohere" if source_language in {"en", "zh"} else DEFAULT_STT_MODEL
 
 
 def effective_stt_precision(model_key: str, precision: str) -> str:
@@ -246,7 +251,7 @@ def append_script_text(script_url: str, result: STTResult, entry_id: str | None 
         f"{script_url.rstrip('/')}/append",
         {
             "id": entry_id or str(result.segment_id),
-            "text": result.text_ja,
+            "text": result.text,
             "startTime": result.start_time,
             "endTime": result.end_time,
         },
@@ -272,10 +277,11 @@ def translate_text(
     *,
     realtime: bool = False,
     context_owner: str | None = None,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ) -> str:
     """Translate text through HYTrans, optionally using its live-tuning path."""
 
-    payload = {"text": text}
+    payload = {"text": text, "sourceLanguage": source_language}
     if context_owner:
         payload["contextOwner"] = context_owner
     if realtime:
@@ -347,7 +353,7 @@ def _select_writable_model_root(candidates: list[Path]) -> Path:
     raise PermissionError(f"No writable speech-model directory is available.\n{detail}")
 
 
-def _model_paths(root: Path, model_key: str, precision: str) -> dict[str, Path]:
+def _model_paths(root: Path, model_key: str) -> dict[str, Path]:
     model = get_stt_model(normalize_stt_model(model_key))
     speech = root / model.asset_directory
     if model.architecture == "nemo_ctc":
@@ -356,18 +362,12 @@ def _model_paths(root: Path, model_key: str, precision: str) -> dict[str, Path]:
             "model": speech / "model.int8.onnx",
             "vad": root / "vad" / "silero_vad.onnx",
         }
-    if model.architecture == "transducer":
-        if effective_stt_precision(model.key, precision) == "int8":
-            encoder = speech / "encoder-epoch-99-avg-1.int8.onnx"
-            joiner = speech / "joiner-epoch-99-avg-1.int8.onnx"
-        else:
-            encoder = speech / "encoder-epoch-99-avg-1.onnx"
-            joiner = speech / "joiner-epoch-99-avg-1.onnx"
+    if model.architecture == "cohere_transcribe":
         return {
             "tokens": speech / "tokens.txt",
-            "encoder": encoder,
-            "decoder": speech / "decoder-epoch-99-avg-1.onnx",
-            "joiner": joiner,
+            "encoder": speech / "encoder.int8.onnx",
+            "encoder_data": speech / "encoder.int8.onnx.data",
+            "decoder": speech / "decoder.int8.onnx",
             "vad": root / "vad" / "silero_vad.onnx",
         }
     raise ValueError(f"지원하지 않는 음성인식 모델 형식입니다: {model.architecture}")
@@ -501,9 +501,8 @@ def resolve_models(
     model_root: Path | None = None,
 ) -> dict[str, Path]:
     model_key = normalize_stt_model(model_key)
-    precision = effective_stt_precision(model_key, precision)
     for root in model_root_candidates(application_dir, resource_dir, model_root=model_root):
-        paths = _model_paths(root, model_key, precision)
+        paths = _model_paths(root, model_key)
         if model_paths_are_valid(paths):
             return paths
     expected = model_root_candidates(application_dir, resource_dir, model_root=model_root)[0]
@@ -560,8 +559,8 @@ def _download_file(
 def _extract_stt_archive(archive: Path, speech_dir: Path, model: SttModel) -> None:
     wanted = set(model.required_files)
     speech_dir.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive, "r:bz2") as bundle:
-        for member in bundle.getmembers():
+    with tarfile.open(archive, "r|bz2", bufsize=1024 * 1024) as bundle:
+        for member in bundle:
             source_name = Path(member.name).name
             member_name = member.name.replace("\\", "/").lstrip("./")
             is_test_wav = member_name == model.test_wav_suffix or member_name.endswith(
@@ -574,14 +573,16 @@ def _extract_stt_archive(archive: Path, speech_dir: Path, model: SttModel) -> No
                 continue
             target = speech_dir / ("test.wav" if is_test_wav else source_name)
             temporary = target.with_name(target.name + ".part")
-            with source, temporary.open("wb") as output:
-                shutil.copyfileobj(source, output, length=1024 * 1024)
-                output.flush()
-                os.fsync(output.fileno())
-            if temporary.stat().st_size <= 0:
+            try:
+                with source, temporary.open("wb") as output:
+                    shutil.copyfileobj(source, output, length=1024 * 1024)
+                    output.flush()
+                    os.fsync(output.fileno())
+                if temporary.stat().st_size <= 0:
+                    raise RuntimeError(f"모델 압축 파일의 {member.name} 항목이 비어 있습니다.")
+                os.replace(temporary, target)
+            finally:
                 temporary.unlink(missing_ok=True)
-                raise RuntimeError(f"모델 압축 파일의 {member.name} 항목이 비어 있습니다.")
-            os.replace(temporary, target)
     missing = {
         name
         for name in model.required_files
@@ -648,6 +649,8 @@ def ensure_models(
             ) as temporary_dir:
                 archive = Path(temporary_dir) / model.archive_filename
                 _download_file(model.archive_url, archive, progress)
+                if progress:
+                    progress(f"{model.status_name} 모델 파일을 설치하고 검증하고 있습니다...")
                 _extract_stt_archive(archive, speech_dir, model)
             if not model_paths_are_valid(speech_models):
                 raise RuntimeError(f"다운로드한 {model.status_name} 모델의 무결성 검증에 실패했습니다.")
@@ -747,24 +750,16 @@ def create_recognizer(
     num_threads: int = 4,
     *,
     precision: str | None = None,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ):
     """Create the appropriate CPU offline recognizer for an STT model."""
     import sherpa_onnx
 
-    model = get_stt_model(normalize_stt_model(model_key))
-    # Precision selects the transducer files during model resolution. Keeping
-    # it in this reusable factory's public signature makes callers explicit
-    # while preventing an unsupported FP32 request from changing Parakeet's
-    # fixed INT8 runtime path.
-    if precision is not None:
-        effective_stt_precision(model.key, precision)
+    model = get_stt_model(model_key)
+    if source_language not in model.languages:
+        raise ValueError(f"{model.status_name} 모델은 원문 언어 {source_language}을(를) 지원하지 않습니다.")
     validate_tokens_file(models["tokens"])
     if model.architecture == "nemo_ctc":
-        # Parakeet is a NeMo CTC export, not a ReazonSpeech transducer. Audio
-        # reaches this recognizer as 16 kHz mono from ``wav_to_mono_16k``;
-        # retain the model's 80-bin features, greedy CPU decoding, and the
-        # dedicated NeMo factory instead of treating model.int8.onnx as an
-        # encoder/joiner bundle.
         return sherpa_onnx.OfflineRecognizer.from_nemo_ctc(
             model=str(models["model"]),
             tokens=str(models["tokens"]),
@@ -774,31 +769,39 @@ def create_recognizer(
             decoding_method="greedy_search",
             provider="cpu",
         )
-    if model.architecture == "transducer":
-        return sherpa_onnx.OfflineRecognizer.from_transducer(
+    if model.architecture == "cohere_transcribe":
+        return sherpa_onnx.OfflineRecognizer.from_cohere_transcribe(
             encoder=str(models["encoder"]),
             decoder=str(models["decoder"]),
-            joiner=str(models["joiner"]),
             tokens=str(models["tokens"]),
             num_threads=num_threads,
-            sample_rate=INTERNAL_SAMPLE_RATE,
-            feature_dim=80,
-            decoding_method="greedy_search",
-            provider="cpu",
-            # Let sherpa-onnx inspect the model metadata. Explicit
-            # "transducer" selects a different token-table path for this
-            # ReazonSpeech export.
-            model_type="",
+            language=source_language,
         )
     raise ValueError(f"지원하지 않는 음성인식 모델 형식입니다: {model.architecture}")
 
 
-def remove_overlap(previous: str, current: str, limit: int = 40) -> str:
+def remove_overlap(
+    previous: str,
+    current: str,
+    limit: int = 40,
+    *,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
+) -> str:
     previous = previous.strip()
     current = current.strip()
     for length in range(min(limit, len(previous), len(current)), 1, -1):
-        if previous[-length:] == current[:length]:
-            return current[length:].lstrip()
+        suffix = previous[-length:]
+        prefix = current[:length]
+        if source_language == "en":
+            if suffix.casefold() != prefix.casefold():
+                continue
+            preceding = previous[-length - 1] if len(previous) > length else " "
+            following = current[length] if len(current) > length else " "
+            if any(char.isalnum() or char in "'’_-" for char in (preceding, following)):
+                continue
+        elif suffix != prefix:
+            continue
+        return current[length:].lstrip()
     return current
 
 
@@ -806,6 +809,8 @@ def recognize_segments(
     recognizer,
     segments: Iterable[SpeechSegment],
     on_result: Callable[[STTResult], None] | None = None,
+    *,
+    source_language: str = DEFAULT_SOURCE_LANGUAGE,
 ) -> list[STTResult]:
     results: list[STTResult] = []
     previous = ""
@@ -816,7 +821,7 @@ def recognize_segments(
         recognizer.decode_stream(stream)
         text = str(stream.result.text).strip()
         if segment.previous_overlap:
-            text = remove_overlap(previous, text)
+            text = remove_overlap(previous, text, source_language=source_language)
         latency = time.perf_counter() - started
         if not text:
             continue
@@ -825,7 +830,7 @@ def recognize_segments(
             start_time=segment.start_time,
             end_time=segment.end_time,
             duration=segment.duration,
-            text_ja=text,
+            text=text,
             is_forced_cut=segment.is_forced_cut,
             stt_latency=latency,
         )

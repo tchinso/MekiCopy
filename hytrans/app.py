@@ -17,15 +17,18 @@ from typing import Callable
 from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import AliasChoices, BaseModel, Field
 
 from .config import (
     MAX_INPUT_CHARS,
     MAX_NEW_TOKENS,
+    TARGET_LANGUAGE,
+    TRANSLATION_LANGUAGE_NAMES,
     options,
     realtime_max_new_tokens,
     runtime_config,
     selected_api_profile,
+    supports_source_language,
     translation_timeout_seconds,
 )
 from .api_client import ApiTranslationError, ApiTranslationQueue, ApiTranslator
@@ -86,8 +89,8 @@ class TranslateBody(BaseModel):
     text: str
     overlayUrl: str | None = None
     realtime: bool = False
-    source: str | None = None
-    target: str | None = None
+    source: str | None = Field(None, validation_alias=AliasChoices("sourceLanguage", "source"))
+    target: str | None = Field(None, validation_alias=AliasChoices("targetLanguage", "target"))
     contextOwner: str | None = None
     resetContext: bool = False
 
@@ -258,10 +261,7 @@ async def _send_to_overlay(text: str, overlay_url: str | None = None) -> None:
 
 
 _LANGUAGE_NAMES = {
-    "japanese": "ja",
-    "korean": "ko",
-    "english": "en",
-    "chinese": "zh",
+    **{name.casefold(): code for code, name in TRANSLATION_LANGUAGE_NAMES.items()},
     "french": "fr",
     "german": "de",
     "spanish": "es",
@@ -277,18 +277,48 @@ def _translator_language_tag(value: str | None, *, default: str) -> str:
     return language
 
 
+def _local_language_code(language: str) -> str:
+    value = language.strip().casefold()
+    return _LANGUAGE_NAMES.get(value, value)
+
+
+def _validate_local_pair(source: str, target: str) -> tuple[str, str]:
+    source_code = _local_language_code(source)
+    target_code = _local_language_code(target)
+    source_base = source_code.split("-", 1)[0]
+    if (not re.fullmatch(r"[a-z]{2,3}(?:-[a-z0-9]{2,8})*", source_code)
+            or not supports_source_language(options.backend, options.model_id, source_base)
+            or target_code != TARGET_LANGUAGE):
+        detail = ("hdTrans supports Japanese to Korean only" if options.backend == "hdtrans"
+                  else "The local model supports Japanese, English, and Chinese to Korean")
+        raise HTTPException(status_code=400, detail=detail)
+    # The PLaMo tokenizer accepts explicit scripts when the HTTP caller provides one.
+    if source_code in {"zh-hans", "zh-cn", "zh-sg"}:
+        return "zh-Hans", target_code
+    if source_code in {"zh-hant", "zh-tw", "zh-hk", "zh-mo"}:
+        return "zh-Hant", target_code
+    return source_base, target_code
+
+
+def _api_language_name(language: str) -> str:
+    return TRANSLATION_LANGUAGE_NAMES.get(language.strip().casefold(), language.strip())
+
+
 async def _translate_text(text: str, *, realtime: bool = False,
                           source: str | None = None, target: str | None = None,
                           context_owner: str = "shared", reset_context: bool = False) -> str:
+    source = options.source_language if source is None else source
+    target = TARGET_LANGUAGE if target is None else target
     if options.backend == "hdtrans":
-        return await _translate_native_text(text, source=source, target=target,
-                                            context_owner=context_owner, reset_context=reset_context)
+        _validate_local_pair(source, target)
+        return await _translate_native_text(text, context_owner=context_owner, reset_context=reset_context)
     if options.backend in PROVIDERS:
         return await _translate_api_text(text, source=source, target=target)
-    source_language = target_language = None
     if options.backend == "translator_api":
-        source_language = _translator_language_tag(source, default="ja")
-        target_language = _translator_language_tag(target, default="ko")
+        source_language = _translator_language_tag(source, default=options.source_language)
+        target_language = _translator_language_tag(target, default=TARGET_LANGUAGE)
+    else:
+        source_language, target_language = _validate_local_pair(source, target)
     if not state.worker_ready:
         error(
             "translate_not_ready",
@@ -378,8 +408,9 @@ async def _translate_api_text(text: str, *, source: str | None = None,
         # API reasoning models use output tokens for both reasoning and the
         # translation. Preserve the bulk budget even for short realtime input.
         result = await api_translation_queue.submit(
-            text, source=(source or "Japanese").strip(),
-            target=(target or "Korean").strip(), max_new_tokens=MAX_NEW_TOKENS,
+            text, source=_api_language_name(source if source is not None else options.source_language),
+            target=_api_language_name(target if target is not None else TARGET_LANGUAGE),
+            max_new_tokens=MAX_NEW_TOKENS,
         )
         state.error = None
         api_connection_error = None
@@ -455,13 +486,9 @@ async def _native_command(operation: str, *arguments: object, timeout: float | N
         _sync_hdtrans_state()
 
 
-async def _translate_native_text(text: str, *, source: str | None, target: str | None,
-                                context_owner: str, reset_context: bool) -> str:
+async def _translate_native_text(text: str, *, context_owner: str, reset_context: bool) -> str:
     if not _sync_hdtrans_state().get("ready"):
         raise HTTPException(status_code=503, detail=state.error or "hdTrans is not ready")
-    for language, allowed in ((source, {"ja", "japanese"}), (target, {"ko", "korean"})):
-        if language is not None and language.casefold() not in allowed:
-            raise HTTPException(status_code=400, detail="hdTrans supports Japanese to Korean only")
     if not context_owner or len(context_owner) > 200 or any(ord(char) < 32 for char in context_owner):
         raise HTTPException(status_code=400, detail="invalid contextOwner")
     return await _native_command("translate", text, context_owner, reset_context,
@@ -583,6 +610,7 @@ async def health(response: Response) -> dict[str, object]:
         "server": "running",
         "state": state.state,
         "backend": options.backend,
+        "sourceLanguage": options.source_language,
         "workerConnected": state.worker_connected,
         "ready": state.worker_ready,
         "loadingMessage": state.loading_message,
@@ -617,7 +645,7 @@ async def shutdown(request: Request) -> dict[str, object]:
 async def ready() -> dict[str, object]:
     if options.backend == "hdtrans":
         _sync_hdtrans_state()
-    return state.as_ready_payload()
+    return {**state.as_ready_payload(), "sourceLanguage": options.source_language}
 
 
 async def _probe_api_connection(translator: ApiTranslator) -> None:
@@ -848,12 +876,16 @@ async def translate_get(
     format: str = "text",
     source: str | None = None,
     target: str | None = None,
+    sourceLanguage: str | None = None,
+    targetLanguage: str | None = None,
     contextOwner: str | None = None,
     resetContext: bool = False,
 ) -> PlainTextResponse | dict[str, object]:
     _validate_api_caller(request)
     clean_text = _validate_text(text)
-    result = await _translate_text(clean_text, source=source, target=target,
+    result = await _translate_text(clean_text,
+                                   source=source if sourceLanguage is None else sourceLanguage,
+                                   target=target if targetLanguage is None else targetLanguage,
                                    context_owner=contextOwner or "shared", reset_context=resetContext)
     if format == "json":
         return _json_response(True, result)

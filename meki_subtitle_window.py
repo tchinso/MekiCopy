@@ -1,4 +1,4 @@
-"""MekiCopy-styled UI for creating Japanese or Korean SRT files from video.
+"""MekiCopy-styled UI for creating source-language or Korean SRT files from video.
 
 The window is opened from MekiCopy's ``자막 생성`` tab.  It deliberately
 does not own any model assets: the job pipeline resolves the MekiAudioCapture
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_identity import apply_qt_icon
+from audio_capture_core import DEFAULT_STT_MODEL, STT_MODELS, normalize_stt_model, supports_stt_language
 from qt_companion import UiWakeup
 from typing import Any, Callable
 from companion_http import urlopen
@@ -34,11 +35,12 @@ from meki_subtitle_paths import shared_stt_model_root
 from meki_subtitle_pipeline import (
     SubtitleCancelledError,
     SubtitleProcessSummary,
-    japanese_subtitle_path,
+    subtitle_path_for_language,
     process_video,
     translate_via_hytrans,
 )
 from mekicopy_theme import RoundedButton, configure_window_theme, make_font, messagebox
+from source_languages import DEFAULT_SOURCE_LANGUAGE, SOURCE_LANGUAGES, normalize_source_language
 
 
 VIDEO_FILTER = "영상 파일 (*.mp4 *.mkv *.webm *.avi *.mov *.m4v *.ts *.mts *.m2ts *.wmv);;모든 파일 (*)"
@@ -89,24 +91,22 @@ class MekiSubtitleWindow(QDialog):
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         configure_window_theme(self)
         apply_qt_icon(self)
-        self._load_stt_models()
         self._build_ui()
         self.refresh_settings(settings)
         self.setMinimumSize(self.minimumSizeHint())
         self.resize(720, 530)
 
-    def _load_stt_models(self) -> None:
-        from audio_capture_core import STT_MODELS
-
-        self._stt_models = STT_MODELS
+    def _source_language(self) -> str:
+        return normalize_source_language(getattr(self._settings, "source_language", DEFAULT_SOURCE_LANGUAGE))
 
     def _refresh_translation_model_label(self) -> None:
+        language = SOURCE_LANGUAGES[self._source_language()]
         if self.skip_translation_check.isChecked():
-            self.translation_model_label.setText("사용하지 않음 · 일본어 SRT만 생성")
+            self.translation_model_label.setText(f"{language} SRT만 생성")
             return
         backend = normalize_backend(getattr(self._settings, "hytrans_backend", "local"))
         if backend in {"translator_api", "hdtrans"}:
-            self.translation_model_label.setText(f"{BACKEND_LABELS[backend]} · 일본어 → 한국어")
+            self.translation_model_label.setText(f"{BACKEND_LABELS[backend]} · {language} → 한국어")
         elif backend != "local":
             model = load_api_settings().profiles[backend].model
             self.translation_model_label.setText(f"{BACKEND_LABELS[backend]} · {model}")
@@ -121,12 +121,13 @@ class MekiSubtitleWindow(QDialog):
         self._refresh_translation_model_label()
         if self.is_running:
             return
-        from audio_capture_core import DEFAULT_STT_MODEL, normalize_precision, normalize_stt_model
-
-        selected = normalize_stt_model(getattr(settings, "audio_stt_model", DEFAULT_STT_MODEL))
+        language = self._source_language()
+        selected = normalize_stt_model(getattr(settings, "audio_stt_model", DEFAULT_STT_MODEL), language)
+        for index in range(self.stt_model_combo.count()):
+            available = supports_stt_language(self.stt_model_combo.itemData(index), language)
+            self.stt_model_combo.model().item(index).setEnabled(available)
         self.stt_model_combo.setCurrentIndex(self.stt_model_combo.findData(selected))
-        self.precision_combo.setCurrentText(normalize_precision(getattr(settings, "audio_stt_precision", "int8")))
-        self._on_stt_model_changed()
+        self._on_translation_changed(self.skip_translation_check.isChecked())
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
@@ -167,18 +168,12 @@ class MekiSubtitleWindow(QDialog):
         options_layout.setColumnStretch(1, 1)
         options_layout.setVerticalSpacing(5)
         self.stt_model_combo = QComboBox()
-        for key, model in self._stt_models.items():
+        for key, model in STT_MODELS.items():
             self.stt_model_combo.addItem(model.label, key)
-        self.stt_model_combo.currentIndexChanged.connect(self._on_stt_model_changed)
-        self.precision_combo = QComboBox()
-        self.precision_combo.addItems(("int8", "fp32"))
-        for column, text, combo in (
-            (0, "일본어 STT 모델", self.stt_model_combo), (2, "Reazon 정밀도", self.precision_combo)
-        ):
-            label = QLabel(text)
-            label.setBuddy(combo)
-            options_layout.addWidget(label, 0, column)
-            options_layout.addWidget(combo, 0, column + 1)
+        self.stt_model_label = QLabel()
+        self.stt_model_label.setBuddy(self.stt_model_combo)
+        options_layout.addWidget(self.stt_model_label, 0, 0)
+        options_layout.addWidget(self.stt_model_combo, 0, 1)
 
         self.translation_model_label = QLabel()
         self.translation_model_label.setWordWrap(True)
@@ -228,21 +223,24 @@ class MekiSubtitleWindow(QDialog):
 
     def _on_translation_changed(self, skip_translation: bool) -> None:
         self._refresh_translation_model_label()
-        self.start_button.setText("일본어 SRT 만들기" if skip_translation else "한국어 SRT 만들기")
+        language = self._source_language()
+        self.stt_model_label.setText(f"{SOURCE_LANGUAGES[language]} STT 모델")
+        result_language = SOURCE_LANGUAGES[language] if skip_translation else "한국어"
+        self.start_button.setText(f"{result_language} SRT 만들기")
         current = self.output_entry.text().strip()
         if current:
             output = Path(current)
             if skip_translation:
-                output = japanese_subtitle_path(output)
-            elif output.name.lower().endswith(".ja.srt"):
-                output = output.with_name(output.name[:-7] + ".ko.srt")
+                output = subtitle_path_for_language(output, language)
+            elif output.name.lower().endswith(tuple(f".{key}.srt" for key in SOURCE_LANGUAGES)):
+                output = subtitle_path_for_language(output, "ko")
             self.output_entry.setText(str(output))
 
     def _set_default_output(self) -> None:
         source = self.input_entry.text().strip()
         if source and Path(source).name and (not self._output_was_edited or not self.output_entry.text().strip()):
-            suffix = ".ja.srt" if self.skip_translation_check.isChecked() else ".ko.srt"
-            self.output_entry.setText(str(Path(source).with_suffix(suffix)))
+            language = self._source_language() if self.skip_translation_check.isChecked() else "ko"
+            self.output_entry.setText(str(subtitle_path_for_language(source, language)))
 
     def _choose_input(self) -> None:
         selected, _ = QFileDialog.getOpenFileName(self, "영상 파일 선택", self.input_entry.text(), VIDEO_FILTER)
@@ -253,7 +251,8 @@ class MekiSubtitleWindow(QDialog):
 
     def _choose_output(self) -> None:
         current = self.output_entry.text().strip()
-        proposed = current or ("subtitle.ja.srt" if self.skip_translation_check.isChecked() else "subtitle.ko.srt")
+        language = self._source_language() if self.skip_translation_check.isChecked() else "ko"
+        proposed = current or f"subtitle.{language}.srt"
         dialog = QFileDialog(self, "SRT 저장 위치")
         dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
         dialog.setNameFilter("SubRip 자막 (*.srt)")
@@ -267,18 +266,12 @@ class MekiSubtitleWindow(QDialog):
     def _selected_stt_key(self) -> str:
         return self.stt_model_combo.currentData()
 
-    def _on_stt_model_changed(self, _index: int = 0) -> None:
-        self.precision_combo.setEnabled(self._stt_models[self._selected_stt_key()].supports_fp32)
-
     def _set_running(self, running: bool) -> None:
         for widget in (
             self.input_entry, self.output_entry, self.browse_input, self.browse_output,
             self.skip_translation_check, self.stt_model_combo, self.start_button,
         ):
             widget.setEnabled(not running)
-        self.precision_combo.setEnabled(
-            not running and self._stt_models[self._selected_stt_key()].supports_fp32
-        )
         self.cancel_button.setEnabled(running)
 
     def _append_log(self, text: str) -> None:
@@ -299,17 +292,18 @@ class MekiSubtitleWindow(QDialog):
             messagebox.showerror("MekiSubtitle", "SRT 저장 경로를 지정해 주세요.", parent=self)
             return
         translate_to_korean = not self.skip_translation_check.isChecked()
+        language = self._source_language()
         output_path = Path(output_text)
         if not translate_to_korean:
-            output_path = japanese_subtitle_path(output_path)
-        elif output_path.name.lower().endswith(".ja.srt"):
-            output_path = output_path.with_name(output_path.name[:-7] + ".ko.srt")
+            output_path = subtitle_path_for_language(output_path, language)
+        elif output_path.name.lower().endswith(tuple(f".{key}.srt" for key in SOURCE_LANGUAGES)):
+            output_path = subtitle_path_for_language(output_path, "ko")
         self.output_entry.setText(str(output_path))
-        japanese_path = japanese_subtitle_path(output_path)
-        if input_path.resolve() in {output_path.resolve(), japanese_path.resolve()}:
+        source_path = subtitle_path_for_language(output_path, language)
+        if input_path.resolve() in {output_path.resolve(), source_path.resolve()}:
             messagebox.showerror("MekiSubtitle", "입력 영상과 출력 SRT 경로가 같습니다.", parent=self)
             return
-        existing = [path for path in dict.fromkeys((output_path, japanese_path)) if path.exists()]
+        existing = [path for path in dict.fromkeys((output_path, source_path)) if path.exists()]
         if existing:
             paths = "\n".join(str(path) for path in existing)
             if not messagebox.askyesno(
@@ -332,7 +326,6 @@ class MekiSubtitleWindow(QDialog):
             backend = normalize_backend(getattr(self._settings, "hytrans_backend", "local"))
             wait_for_hytrans_before_stt = backend == "local"
 
-        precision = self.precision_combo.currentText() if self.precision_combo.isEnabled() else "int8"
         self._cancel_event.clear()
         self._set_running(True)
         self.open_folder_button.setEnabled(False)
@@ -346,8 +339,9 @@ class MekiSubtitleWindow(QDialog):
         stt_model = self._selected_stt_key()
         self._worker = threading.Thread(
             target=self._run_job,
-            args=(input_path, output_path, stt_model, precision,
+            args=(input_path, output_path, stt_model, "int8",
                   translate_to_korean, wait_for_hytrans_before_stt),
+            kwargs={"source_language": language},
             name="MekiSubtitle-Job",
             daemon=False,
         )
@@ -397,6 +391,10 @@ class MekiSubtitleWindow(QDialog):
         import json
 
         base_url = self._hytrans_url().rstrip("/")
+        settings = getattr(self, "_settings", None)
+        expected_language = normalize_source_language(getattr(settings, "source_language", DEFAULT_SOURCE_LANGUAGE))
+        expected_backend = getattr(settings, "hytrans_backend", None)
+        expected_model = getattr(settings, "hytrans_model_id", None)
         deadline = time.monotonic() + self._HYTRANS_READY_TIMEOUT_SECONDS
         last_message = ""
         requested_reopen = False
@@ -408,6 +406,18 @@ class MekiSubtitleWindow(QDialog):
                 with urlopen(request, timeout=2) as response:
                     payload = json.loads(response.read().decode("utf-8"))
                 backend = str(payload.get("backend") or "local")
+                if (payload.get("sourceLanguage", DEFAULT_SOURCE_LANGUAGE) != expected_language
+                        or (expected_backend and backend != normalize_backend(expected_backend))
+                        or (backend == "local" and expected_model and payload.get("modelKey")
+                            and payload["modelKey"] != get_model_profile(expected_model).key)):
+                    state = "HYTrans 서버가 새 번역 설정으로 전환 중입니다."
+                    if state != last_message:
+                        self._emit_status(progress_ratio, state)
+                        last_message = state
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("HYTrans가 선택한 번역 설정으로 전환되지 않았습니다.")
+                    self._cancel_event.wait(0.35)
+                    continue
                 if payload.get("ready") and (backend not in {"local", "translator_api"} or payload.get("workerConnected")):
                     return base_url
                 state = str(payload.get("state") or "HYTrans 준비 중")
@@ -439,7 +449,7 @@ class MekiSubtitleWindow(QDialog):
             self._cancel_event.wait(0.35)
 
     def _translate(self, text: str, *, timeout: float = 600.0, cancel_event=None,
-                   context_owner: str | None = None) -> str:
+                   context_owner: str | None = None, source_language: str = DEFAULT_SOURCE_LANGUAGE) -> str:
         del cancel_event
         base_url = self._wait_for_hytrans_ready()
         return translate_via_hytrans(
@@ -448,6 +458,7 @@ class MekiSubtitleWindow(QDialog):
             timeout=timeout,
             cancel_event=self._cancel_event,
             context_owner=context_owner,
+            source_language=source_language,
         )
 
     def _run_job(
@@ -458,22 +469,25 @@ class MekiSubtitleWindow(QDialog):
         precision: str,
         translate_to_korean: bool = True,
         wait_for_hytrans_before_stt: bool = False,
+        *,
+        source_language: str = DEFAULT_SOURCE_LANGUAGE,
     ) -> None:
         try:
             if translate_to_korean and wait_for_hytrans_before_stt:
-                self._emit_status(0.0, "번역 모델 로드가 완료된 후 일본어 인식을 시작합니다.")
+                self._emit_status(0.0, "번역 모델이 준비되면 음성 인식을 시작합니다.")
                 self._wait_for_hytrans_ready(progress_ratio=0.0)
             context_owner = f"subtitle:{uuid.uuid4().hex}"
 
             def translate_cue(text, *, timeout=600.0, cancel_event=None):
                 return self._translate(text, timeout=timeout, cancel_event=cancel_event,
-                                       context_owner=context_owner)
+                                       context_owner=context_owner, source_language=source_language)
 
             summary = process_video(
                 input_path,
                 output_path,
                 stt_model=stt_model,
                 precision=precision,
+                source_language=source_language,
                 translate=translate_cue if translate_to_korean else None,
                 translate_to_korean=translate_to_korean,
                 stt_model_root=shared_stt_model_root(),
@@ -518,9 +532,11 @@ class MekiSubtitleWindow(QDialog):
             f"({summary.elapsed:.1f}초)"
         )
         self.open_folder_button.setEnabled(True)
+        language = SOURCE_LANGUAGES[summary.source_language]
+        source_srt = subtitle_path_for_language(summary.output_path, summary.source_language)
         warning = (
-            f"\n번역 실패 {summary.translation_failures}개는 일본어 원문으로 표시했습니다."
-            f"\n일본어 SRT도 보존했습니다: {japanese_subtitle_path(summary.output_path)}"
+            f"\n번역 실패 {summary.translation_failures}개는 {language} 원문으로 표시했습니다."
+            f"\n{language} SRT도 보존했습니다: {source_srt}"
             if summary.translation_failures
             else ""
         )
@@ -529,7 +545,7 @@ class MekiSubtitleWindow(QDialog):
             return
         messagebox.showinfo(
             "MekiSubtitle",
-            f"{'일본어' if self.skip_translation_check.isChecked() else '한국어'} SRT를 저장했습니다."
+            f"{language if self.skip_translation_check.isChecked() else '한국어'} SRT를 저장했습니다."
             f"\n\n{summary.output_path}{warning}",
             parent=self,
         )

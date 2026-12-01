@@ -51,10 +51,12 @@ from audio_capture_core import (
     recognize_segments,
     resolve_models,
     set_script_translation,
+    supports_stt_language,
     translate_text,
     wav_to_mono_16k,
 )
 from runtime_paths import writable_app_subdir
+from source_languages import DEFAULT_SOURCE_LANGUAGE, SOURCE_LANGUAGES, normalize_source_language
 from meki_subtitle_vad import (
     SileroProbabilityModel,
     VadBoundary,
@@ -143,6 +145,7 @@ class CaptureOptions(NamedTuple):
     script_url: str
     hytrans_url: str
     realtime_translation: bool
+    source_language: str = DEFAULT_SOURCE_LANGUAGE
 
 
 @dataclass(frozen=True)
@@ -175,10 +178,13 @@ class RealtimeTranslationSession:
         hytrans_url: str,
         session_id: str,
         report_status: Callable[[str], None],
+        *,
+        source_language: str = DEFAULT_SOURCE_LANGUAGE,
     ) -> None:
         self.models = dict(models)
         self.stt_model = stt_model
         self.precision = precision
+        self.source_language = source_language
         self.preset = normalize_preset(preset)
         self.script_url = script_url
         self.hytrans_url = hytrans_url
@@ -487,6 +493,7 @@ class RealtimeTranslationSession:
                 model_key=self.stt_model,
                 precision=self.precision,
                 num_threads=REALTIME_STT_NUM_THREADS,
+                source_language=self.source_language,
             )
             while True:
                 if self._aborted.is_set():
@@ -508,7 +515,7 @@ class RealtimeTranslationSession:
                     break
                 text = str(stream.result.text).strip()
                 if item.previous_overlap:
-                    text = remove_overlap(self._previous_text, text)
+                    text = remove_overlap(self._previous_text, text, source_language=self.source_language)
                 if not text:
                     continue
                 result = STTResult(
@@ -516,7 +523,7 @@ class RealtimeTranslationSession:
                     start_time=item.start_time,
                     end_time=item.end_time,
                     duration=item.duration,
-                    text_ja=text,
+                    text=text,
                     is_forced_cut=item.is_forced_cut,
                     stt_latency=time.perf_counter() - started,
                 )
@@ -535,7 +542,7 @@ class RealtimeTranslationSession:
                 with self._stats_lock:
                     self._recognized += 1
                     recognized = self._recognized
-                self._report_live_status(f"실시간 음성 번역: 일본어 {recognized}개를 인식했습니다…")
+                self._report_live_status(f"실시간 음성 번역: 발화 {recognized}개를 인식했습니다…")
                 self._enqueue_translation(result, entry_id)
         except Exception as exc:
             if not self._aborted.is_set():
@@ -607,10 +614,11 @@ class RealtimeTranslationSession:
                     try:
                         translated = translate_text(
                             self.hytrans_url,
-                            result.text_ja,
+                            result.text,
                             timeout=AUDIO_TRANSLATION_TIMEOUT_SECONDS,
                             realtime=True,
                             context_owner=f"audio:{self.session_id}",
+                            source_language=self.source_language,
                         )
                         if not translated:
                             raise RuntimeError("HYTrans가 빈 번역 결과를 반환했습니다.")
@@ -661,9 +669,11 @@ class CaptureController:
         hytrans_url: str,
         *,
         stt_model: str = DEFAULT_STT_MODEL,
+        source_language: str = DEFAULT_SOURCE_LANGUAGE,
         prepare_models_on_start: bool = True,
     ) -> None:
-        self.stt_model = normalize_stt_model(stt_model)
+        self.source_language = normalize_source_language(source_language)
+        self.stt_model = normalize_stt_model(stt_model, self.source_language)
         self.precision = effective_stt_precision(self.stt_model, precision)
         self.preset = normalize_preset(preset)
         self.script_url = script_url.rstrip("/")
@@ -686,14 +696,8 @@ class CaptureController:
         self.session_work_dir: Path | None = None
         self.session_id = ""
         self.realtime_session: RealtimeTranslationSession | None = None
-        self.session_options = CaptureOptions(
-            self.stt_model,
-            self.precision,
-            self.preset,
-            self.script_url,
-            self.hytrans_url,
-            False,
-        )
+        self.session_options = self._configuration()
+        self._pending_configuration: CaptureOptions | None = None
         self._session_generation = 0
         self.state = "READY"
         self.status = "녹음 준비"
@@ -710,6 +714,8 @@ class CaptureController:
                 "state": self.state,
                 "status": self.status,
                 "sttModel": self.stt_model,
+                "sourceLanguage": self.source_language,
+                "configurationPending": self._pending_configuration is not None,
                 "precision": self.precision,
                 "preset": self.preset,
                 "error": self.error or None,
@@ -731,6 +737,37 @@ class CaptureController:
         with self._events_lock:
             self._status_listener = listener
 
+    def _configuration(self, realtime_translation: bool = False) -> CaptureOptions:
+        return CaptureOptions(
+            self.stt_model,
+            self.precision,
+            self.preset,
+            self.script_url,
+            self.hytrans_url,
+            realtime_translation,
+            self.source_language,
+        )
+
+    def _apply_configuration(self, options: CaptureOptions) -> bool:
+        model_changed = (options.stt_model, options.precision) != (self.stt_model, self.precision)
+        self.stt_model = options.stt_model
+        self.precision = options.precision
+        self.preset = options.preset
+        self.script_url = options.script_url
+        self.hytrans_url = options.hytrans_url
+        self.source_language = options.source_language
+        if model_changed:
+            self.prepared_models = None
+            self.prepared_models_model = ""
+            self.prepared_models_precision = ""
+        return model_changed
+
+    def _apply_pending_configuration(self) -> bool:
+        if self.state not in {"READY", "ERROR"} or self._pending_configuration is None:
+            return False
+        options, self._pending_configuration = self._pending_configuration, None
+        return self._apply_configuration(options)
+
     def configure(self, payload: dict[str, Any]) -> None:
         if any(
             str(key).casefold() in {"realtimetranslation", "real_time_translation"}
@@ -740,37 +777,38 @@ class CaptureController:
                 "실시간 음성 번역은 MekiAudioCapture 창의 체크박스에서만 켤 수 있습니다."
             )
         with self._lock:
-            if self.state not in {"READY", "ERROR"}:
-                raise RuntimeError("녹음 또는 처리 중에는 설정을 바꿀 수 없습니다.")
-            previous_model = self.stt_model
-            previous_precision = self.precision
-            self.stt_model = normalize_stt_model(
-                str(payload.get("sttModel", payload.get("stt_model", self.stt_model)))
+            current = self._pending_configuration or self._configuration()
+            language = str(payload.get("sourceLanguage", current.source_language)).strip().lower()
+            if language not in SOURCE_LANGUAGES:
+                raise ValueError(f"지원하지 않는 원문 언어입니다: {language}")
+            model_key = str(payload.get("sttModel", payload.get("stt_model", ""))).strip().lower()
+            if model_key and not supports_stt_language(model_key, language):
+                raise ValueError(f"{model_key} 모델은 {SOURCE_LANGUAGES[language]} 음성을 지원하지 않습니다.")
+            model_key = model_key or normalize_stt_model(current.stt_model, language)
+            options = CaptureOptions(
+                model_key,
+                effective_stt_precision(model_key, str(payload.get("precision", current.precision))),
+                normalize_preset(str(payload.get("preset", current.preset))),
+                str(payload.get("scriptUrl", current.script_url)).rstrip("/"),
+                str(payload.get("hytransUrl", current.hytrans_url)).rstrip("/"),
+                False,
+                language,
             )
-            self.precision = effective_stt_precision(
-                self.stt_model,
-                str(payload.get("precision", self.precision)),
-            )
-            self.preset = normalize_preset(str(payload.get("preset", self.preset)))
-            self.script_url = str(payload.get("scriptUrl", self.script_url)).rstrip("/")
-            self.hytrans_url = str(payload.get("hytransUrl", self.hytrans_url)).rstrip("/")
-            model_changed = self.stt_model != previous_model
-            stt_configuration_changed = model_changed or self.precision != previous_precision
-            if stt_configuration_changed:
-                self.prepared_models = None
-                self.prepared_models_model = ""
-                self.prepared_models_precision = ""
+            self._pending_configuration = options if options != self._configuration() else None
+            if self._apply_pending_configuration():
+                self.prepare_models()
         if "debugLog" in payload:
             set_debug_enabled(bool(payload["debugLog"]))
-        if stt_configuration_changed:
-            self.prepare_models()
 
     def _set_state(self, state: str, status: str, error: str = "") -> None:
         with self._lock:
             self.state = state
             self.status = status
             self.error = error
-        self._publish_status(status)
+            if self._apply_pending_configuration():
+                self.prepare_models()
+            else:
+                self._publish_status(status)
         log_debug("state", f"state: {state}\nstatus: {status}")
         if error:
             log_error("state", error)
@@ -792,7 +830,10 @@ class CaptureController:
             self.state = state
             self.status = status
             self.error = error
-        self._publish_status(status)
+            if self._apply_pending_configuration():
+                self.prepare_models()
+            else:
+                self._publish_status(status)
         log_debug("state", f"state: {state}\nstatus: {status}")
         if error:
             log_error("state", error)
@@ -862,7 +903,8 @@ class CaptureController:
                 self.prepared_models = models
                 self.prepared_models_model = stt_model
                 self.prepared_models_precision = precision
-            self._set_state("READY", "녹음 준비")
+                self.model_thread = None
+                self._set_state("READY", "녹음 준비")
         except Exception as exc:
             log_error("prepare_models", exc)
             with self._lock:
@@ -871,12 +913,13 @@ class CaptureController:
                     and precision == self.precision
                     and self.state == "DOWNLOADING"
                 )
-            if current:
-                self._set_state(
-                    "ERROR",
-                    f"음성인식 모델 준비 실패: {exc}",
-                    traceback.format_exc(),
-                )
+                if current:
+                    self.model_thread = None
+                    self._set_state(
+                        "ERROR",
+                        f"음성인식 모델 준비 실패: {exc}",
+                        traceback.format_exc(),
+                    )
 
     def _models_for_processing(
         self,
@@ -934,14 +977,7 @@ class CaptureController:
             self.error = ""
             self._session_generation += 1
             generation = self._session_generation
-            session_options = CaptureOptions(
-                self.stt_model,
-                self.precision,
-                self.preset,
-                self.script_url,
-                self.hytrans_url,
-                bool(realtime_translation),
-            )
+            session_options = self._configuration(bool(realtime_translation))
             start_thread = threading.Thread(
                 target=self._start_recording,
                 args=(generation, session_options),
@@ -976,6 +1012,7 @@ class CaptureController:
             script_url,
             hytrans_url,
             realtime_translation,
+            source_language,
         ) = session_options
         session_work_dir: Path | None = None
         wav_path: Path | None = None
@@ -1011,6 +1048,7 @@ class CaptureController:
                     hytrans_url,
                     session_id,
                     report_status=lambda text: self._set_status_for_session(generation, text),
+                    source_language=source_language,
                 )
                 # Keep the session reachable before starting native workers.
                 # An initialization failure can then cancel/reap it safely and
@@ -1272,7 +1310,7 @@ class CaptureController:
         session_id = self.session_id if session_id is None else session_id
         session_options = self.session_options if session_options is None else session_options
         realtime_session = self.realtime_session if realtime_session is None else realtime_session
-        stt_model, precision, preset, script_url, hytrans_url, realtime_translation = session_options
+        stt_model, precision, preset, script_url, hytrans_url, realtime_translation, source_language = session_options
         if record_thread:
             record_thread.join(timeout=5)
             if record_thread.is_alive():
@@ -1315,7 +1353,7 @@ class CaptureController:
                     raise RuntimeError(f"실시간 음성 번역 처리 실패: {summary.fatal_error}")
                 if summary.recognized:
                     final_status = (
-                        f"완료: 실시간으로 일본어 {summary.recognized}개를 인식하고 번역했습니다."
+                        f"완료: 실시간으로 발화 {summary.recognized}개를 인식하고 번역했습니다."
                     )
                     if summary.translation_failures:
                         final_status += f" 번역 실패/건너뜀 {summary.translation_failures}건."
@@ -1330,7 +1368,7 @@ class CaptureController:
                             f" 번역 대기열 최대 {summary.max_translation_backlog}개를 모두 처리했습니다."
                         )
                 else:
-                    final_status = "완료: 실시간으로 인식된 일본어 음성이 없습니다."
+                    final_status = "완료: 실시간으로 인식된 음성이 없습니다."
                 return
             assert wav_path is not None
             processing_dir = session_work_dir or work_dir()
@@ -1356,8 +1394,8 @@ class CaptureController:
             if not segments:
                 final_status = "완료: 인식할 음성이 없습니다."
                 return
-            self._set_state_for_session(generation, "PROCESSING", f"일본어 음성을 인식하고 있습니다 (0/{len(segments)})…")
-            recognizer = create_recognizer(models, model_key=stt_model)
+            self._set_state_for_session(generation, "PROCESSING", f"음성을 인식하고 있습니다 (0/{len(segments)})…")
+            recognizer = create_recognizer(models, model_key=stt_model, source_language=source_language)
             count = 0
             delivery_failures = 0
 
@@ -1381,9 +1419,11 @@ class CaptureController:
                 ):
                     delivery_failures += 1
                 count += 1
-                self._set_state_for_session(generation, "PROCESSING", f"일본어 음성을 인식하고 있습니다 ({count}/{len(segments)})…")
+                self._set_state_for_session(generation, "PROCESSING", f"음성을 인식하고 있습니다 ({count}/{len(segments)})…")
 
-            results = recognize_segments(recognizer, segments, on_result=publish)
+            results = recognize_segments(
+                recognizer, segments, on_result=publish, source_language=source_language
+            )
             translation_deadline = time.monotonic() + MAX_TRANSLATION_SESSION_SECONDS
             consecutive_translation_failures = 0
             translation_failures = 0
@@ -1399,9 +1439,10 @@ class CaptureController:
                     try:
                         translated = translate_text(
                             hytrans_url,
-                            result.text_ja,
+                            result.text,
                             timeout=AUDIO_TRANSLATION_TIMEOUT_SECONDS,
                             context_owner=f"audio:{session_id}",
+                            source_language=source_language,
                         )
                         if not translated:
                             raise RuntimeError("HYTrans가 빈 번역 결과를 반환했습니다.")
@@ -1423,13 +1464,13 @@ class CaptureController:
                 ):
                     delivery_failures += 1
             if results:
-                final_status = f"완료: 일본어 {len(results)}개를 인식하고 번역했습니다."
+                final_status = f"완료: 발화 {len(results)}개를 인식하고 번역했습니다."
                 if translation_failures:
                     final_status += f" 번역 실패/건너뜀 {translation_failures}건."
                 if delivery_failures:
                     final_status += f" 대본 전달 실패 {delivery_failures}건은 로그를 확인해 주세요."
             else:
-                final_status = "완료: 인식된 일본어 음성이 없습니다."
+                final_status = "완료: 인식된 음성이 없습니다."
         except Exception as exc:
             log_error("process_audio", exc)
             final_state = "ERROR"
@@ -1698,19 +1739,26 @@ def run_capture_window_self_test() -> None:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="MekiAudioCapture")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
-    parser.add_argument("--stt-model", choices=tuple(STT_MODELS), default=DEFAULT_STT_MODEL)
+    parser.add_argument("--stt-model", choices=tuple(STT_MODELS))
+    parser.add_argument("--source-language", choices=tuple(SOURCE_LANGUAGES), default=DEFAULT_SOURCE_LANGUAGE)
     parser.add_argument("--precision", choices=("fp32", "int8"), default="int8")
     parser.add_argument("--preset", choices=("FAST", "BALANCED", "LONG"), default="BALANCED")
     parser.add_argument("--script-url", default=DEFAULT_SCRIPT_URL)
     parser.add_argument("--hytrans-url", default=DEFAULT_HYTRANS_URL)
     parser.add_argument("--self-test", action="store_true")
     parser.add_argument("--self-test-models", action="store_true")
+    parser.add_argument("--self-test-wav", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--self-test-ui", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-test-server", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--watchdog-manual-close-file", help=argparse.SUPPRESS)
     parser.add_argument("--watchdog-manual-close-token", help=argparse.SUPPRESS)
     parser.add_argument("--debug-log", action="store_true")
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.stt_model is None:
+        args.stt_model = normalize_stt_model(DEFAULT_STT_MODEL, args.source_language)
+    elif not supports_stt_language(args.stt_model, args.source_language):
+        parser.error(f"{args.stt_model} 모델은 {SOURCE_LANGUAGES[args.source_language]} 음성을 지원하지 않습니다.")
+    return args
 
 
 def main() -> int:
@@ -1721,17 +1769,17 @@ def main() -> int:
     if args.self_test:
         assert DEFAULT_STT_MODEL == "parakeet"
         assert args.stt_model in STT_MODELS
-        assert normalize_stt_model(args.stt_model) == args.stt_model
+        assert normalize_stt_model(args.stt_model, args.source_language) == args.stt_model
         default_model = STT_MODELS[DEFAULT_STT_MODEL]
         assert default_model.architecture == "nemo_ctc"
         assert default_model.required_files == ("tokens.txt", "model.int8.onnx")
         assert normalize_precision(args.precision) in {"fp32", "int8"}
-        if args.stt_model == DEFAULT_STT_MODEL:
-            assert effective_stt_precision(args.stt_model, args.precision) == "int8"
-            import sherpa_onnx
+        assert effective_stt_precision(args.stt_model, args.precision) == "int8"
+        import sherpa_onnx
 
-            if not callable(getattr(sherpa_onnx.OfflineRecognizer, "from_nemo_ctc", None)):
-                raise RuntimeError("sherpa-onnx NeMo CTC recognizer factory를 찾을 수 없습니다.")
+        for model in STT_MODELS.values():
+            if not callable(getattr(sherpa_onnx.OfflineRecognizer, f"from_{model.architecture}", None)):
+                raise RuntimeError(f"sherpa-onnx {model.status_name} 인식기를 찾을 수 없습니다.")
         assert normalize_preset(args.preset) in {"FAST", "BALANCED", "LONG"}
         work_dir()
         model_roots = model_root_candidates(app_dir(), resource_dir())
@@ -1745,12 +1793,18 @@ def main() -> int:
             args.stt_model,
             args.precision,
         )
-        source_test_wav = models["tokens"].parent / "test.wav"
+        source_test_wav = args.self_test_wav
+        if source_test_wav is None and (args.stt_model == DEFAULT_STT_MODEL or args.source_language == "en"):
+            bundled_sample = models["tokens"].parent / "test.wav"
+            if bundled_sample.is_file():
+                source_test_wav = bundled_sample
         collect_subtitle_segments(
             np.zeros(16_000, dtype=np.float32), models["vad"], preset_name=args.preset
         )
-        recognizer = create_recognizer(models, model_key=args.stt_model, num_threads=1)
-        if source_test_wav.is_file():
+        recognizer = create_recognizer(
+            models, model_key=args.stt_model, num_threads=1, source_language=args.source_language
+        )
+        if source_test_wav is not None:
             samples = _load_model_test_wav(source_test_wav)
             require_text = True
         else:
@@ -1775,6 +1829,7 @@ def main() -> int:
         args.script_url,
         args.hytrans_url,
         stt_model=args.stt_model,
+        source_language=args.source_language,
         prepare_models_on_start=not args.self_test_server,
     )
     try:

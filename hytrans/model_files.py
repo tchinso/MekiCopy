@@ -31,6 +31,7 @@ class ModelProfile:
     prompt: str
     files: Mapping[str, ModelFileSpec]
     target_lang: str | None = None
+    source_languages: frozenset[str] = frozenset({"ja"})
 
 
 def _immutable_files(
@@ -45,6 +46,7 @@ MT15_PROFILE = ModelProfile(
     model_id="onnx-community/HY-MT1.5-1.8B-ONNX",
     revision="2f11819b25de08cecd344735cdfa5136ade41a67",
     dtype="q4",
+    source_languages=frozenset({"ja", "en", "zh"}),
     prompt=(
         "Translate the following segment into {target}, without additional "
         "explanation.\n\n{text}"
@@ -86,6 +88,7 @@ PLAMO3_PROFILE = ModelProfile(
     model_id="TeamFlaxia/plamo-3-translate-0.8b-onnx",
     revision="1c8417ee1a72442440ad515b02f99186c81fd08a",
     dtype="q4f16",
+    source_languages=frozenset({"ja", "en", "zh"}),
     prompt="",
     files=_immutable_files(
         {

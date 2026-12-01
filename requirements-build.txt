@@ -26,3 +26,11 @@ nvidia-curand==10.4.4.72
 nvidia-nvjitlink==13.4.92
 sherpa-onnx==2.0.1
 soundcard==0.4.6
+PyYAML==6.0.3
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.2957
+winrt-Windows.Foundation.Collections==4!10.0.28000.2957
+winrt-Windows.Globalization==4!10.0.28000.2957
+winrt-Windows.Graphics.Imaging==4!10.0.28000.2957
+winrt-Windows.Media.Ocr==4!10.0.28000.2957
+winrt-Windows.Storage.Streams==4!10.0.28000.2957

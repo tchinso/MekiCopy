@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import configparser
 import hashlib
 import json
 import tempfile
@@ -55,6 +56,49 @@ class StateFailoverTests(unittest.TestCase):
             finally:
                 mekicopy_settings._activate_state_directory(original_directory)
                 mekicopy_settings._STATE_ROOT_PINNED = original_pinned
+
+
+class LanguageSettingsPersistenceTests(unittest.TestCase):
+    def test_upgrade_recovers_legacy_setting_and_normalizes_malformed_values(self) -> None:
+        for saved, expected in (
+            ("audio_stt_model = ReazonSpeech\naudio_stt_precision = fp32\n",
+             ("ja", "meikiocr", "parakeet", "int8", "hdtrans", "mt1.5")),
+            ("source_language = invalid%\nocr_engine = typo\naudio_stt_model = wrong\n",
+             ("ja", "meikiocr", "parakeet", "int8", "hdtrans", "mt1.5")),
+            ("source_language = ZH\nocr_engine = MeikiOCR\naudio_stt_model = reazonspeech\n"
+             "audio_stt_precision = fp32\nhytrans_backend = hdtrans\n",
+             ("zh", "ppocr_v6_small", "cohere", "int8", "local", "plamo3")),
+        ):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                config_path = root / "settings.cfg"
+                config_path.write_text("[settings]\ndebug_logging = true\n" + saved, encoding="utf-8")
+                with (
+                    mock.patch.object(mekicopy_settings, "_state_write_candidates", return_value=[root]),
+                    mock.patch.object(mekicopy_settings, "_STATE_ROOT_PINNED", False),
+                    mock.patch.multiple(
+                        mekicopy_settings,
+                        STATE_DIR=root,
+                        SETTINGS_FILE=str(config_path),
+                        BOOKMARKS_FILE=str(root / "bookmarks.txt"),
+                        DETACHED_REGION_FILE=str(root / "detached_button_region.json"),
+                        DETACHED_GEOMETRY_FILE=str(root / "detached_button_geometry.json"),
+                    ),
+                ):
+                    settings = mekicopy_settings.load_settings()
+                    self.assertTrue(settings.debug_logging)
+                    self.assertEqual(
+                        (settings.source_language, settings.ocr_engine, settings.audio_stt_model,
+                         settings.audio_stt_precision, settings.hytrans_backend, settings.hytrans_model_id),
+                        expected,
+                    )
+                    self.assertTrue(mekicopy_settings.save_settings(settings))
+                    self.assertEqual(mekicopy_settings.load_settings(), settings)
+
+                parser = configparser.ConfigParser()
+                parser.read(config_path, encoding="utf-8")
+                self.assertEqual(parser["settings"]["source_language"], expected[0])
+                self.assertEqual(parser["settings"]["audio_stt_model"], expected[2])
 
 
 class LoggingFailoverTests(unittest.TestCase):

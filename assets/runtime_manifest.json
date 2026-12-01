@@ -45,8 +45,8 @@
     },
     {
       "path": "worker.js",
-      "size": 26613,
-      "sha256": "d2f1523fa793717979fdccf31bce8a12e2c0244113ee085a4e74e21230ea2e8f"
+      "size": 27220,
+      "sha256": "aba6f64b74bfb311ec60169b30f6cb7a1f53607cee8816a7b25cae32be24893b"
     },
     {
       "path": "translator_api_worker.html",
@@ -55,8 +55,8 @@
     },
     {
       "path": "translator_api_worker.js",
-      "size": 17578,
-      "sha256": "1788b2340ed26e934e4259054745ea7ad5a5de2f239484e70c9e68f5a4a1b5ef"
+      "size": 17739,
+      "sha256": "b9ca8f3e468b3df9f313135bcc043da1b21284ec5d74563805d1165090ac8323"
     },
     {
       "path": "wasm/ort-wasm-simd-threaded.asyncify.mjs",

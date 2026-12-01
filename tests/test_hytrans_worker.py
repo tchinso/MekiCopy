@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import sys
 import tempfile
@@ -54,11 +55,23 @@ class HytransDefaultsTests(unittest.TestCase):
         }), mock.patch.object(sys, "argv", ["HYTrans.exe"]):
             defaults = hytrans_main.parse_args()
         self.assertEqual(defaults.model_id, "mt1.5")
+        self.assertEqual(defaults.source_language, "ja")
         with mock.patch.object(sys, "argv", ["HYTrans.exe", "--no-worker"]):
             alias = hytrans_main.parse_args()
         self.assertTrue(alias.no_browser)
         with mock.patch.object(sys, "argv", ["HYTrans.exe", "--model", "plamo3"]):
             self.assertEqual(hytrans_main.parse_args().model_id, "plamo3")
+
+    def test_cli_rejects_hdtrans_for_english_and_chinese(self) -> None:
+        for language in ("en", "zh"):
+            with (
+                self.subTest(language=language),
+                mock.patch.object(sys, "argv", ["HYTrans", "--source-language", language]),
+            ):
+                self.assertEqual(hytrans_main.parse_args().source_language, language)
+                sys.argv.extend(["--backend", "hdtrans"])
+                with mock.patch.object(sys, "stderr", new=io.StringIO()), self.assertRaises(SystemExit):
+                    hytrans_main.parse_args()
 
     def test_direct_launch_reads_controller_settings_and_honors_cli_overrides(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -113,6 +126,36 @@ class HytransDefaultsTests(unittest.TestCase):
 
 
 class RealtimeTranslationTuningTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_translation_validates_pair_before_queueing(self) -> None:
+        with (
+            mock.patch.object(config.options, "backend", "local"),
+            mock.patch.object(config.options, "source_language", "en"),
+            mock.patch.object(hytrans_app, "state", new=hytrans_app.AppState(worker_ready=True)),
+            mock.patch.object(hytrans_app.translation_queue, "submit", new=mock.AsyncMock(return_value="번역")) as submit,
+        ):
+            for language, queued in ((None, "en"), ("Japanese", "ja"),
+                                     ("zh", "zh"), ("zh-TW", "zh-Hant")):
+                with self.subTest(language=language):
+                    self.assertEqual(await hytrans_app._translate_text("text", source=language), "번역")
+                    self.assertEqual(submit.await_args.kwargs["source_language"], queued)
+                    self.assertEqual(submit.await_args.kwargs["target_language"], "ko")
+            for pair in ({"source": "French"}, {"target": "English"}, {"source": ""}):
+                with self.subTest(pair=pair), self.assertRaises(hytrans_app.HTTPException) as failure:
+                    await hytrans_app._translate_text("text", **pair)
+                self.assertEqual(failure.exception.status_code, 400)
+            self.assertEqual(submit.await_count, 4)
+
+    async def test_hdtrans_rejects_unsupported_pair_before_native_work(self) -> None:
+        with (
+            mock.patch.object(config.options, "backend", "hdtrans"),
+            mock.patch.object(hytrans_app, "_sync_hdtrans_state") as native_status,
+        ):
+            for source in ("en", "zh"):
+                with self.subTest(source=source), self.assertRaises(hytrans_app.HTTPException) as failure:
+                    await hytrans_app._translate_text("text", source=source)
+                self.assertEqual(failure.exception.status_code, 400)
+            native_status.assert_not_called()
+
     async def test_realtime_uses_a_shorter_per_request_generation_budget(self) -> None:
         original_ready = hytrans_app.state.worker_ready
         original_state = hytrans_app.state.state

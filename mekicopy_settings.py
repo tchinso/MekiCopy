@@ -11,7 +11,7 @@ import shutil
 import threading
 import uuid
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from mekicopy_capture import MIN_SIZE_PX, Region
@@ -20,9 +20,11 @@ from mekicopy_realtime import normalize_interval
 from mekicopy_runtime import _get_app_dir
 from hytrans.model_files import (
     DEFAULT_MODEL_ID,
+    PLAMO3_PROFILE,
     normalize_model_id,
 )
 from hytrans.api_settings import normalize_backend
+from audio_capture_core import DEFAULT_STT_MODEL, normalize_stt_model
 from runtime_paths import exclusive_file_lock, fallback_app_data_dirs, state_data_dir
 from service_ports import (
     AUDIO_CAPTURE_DEFAULT_PORT,
@@ -32,6 +34,7 @@ from service_ports import (
     normalize_port,
     validate_unique_ports,
 )
+from source_languages import DEFAULT_OCR_ENGINE, DEFAULT_SOURCE_LANGUAGE, normalize_ocr_engine, normalize_source_language
 
 DETACHED_DEFAULT_GEOMETRY = "260x160+120+120"
 KOREAN_FONT_TEST_CHARACTER = "쿈"
@@ -302,6 +305,8 @@ class AppSettings:
     detached_fixed_height: int = 160
     realtime_ocr_enabled: bool = True
     realtime_ocr_interval: float = 1.0
+    source_language: str = DEFAULT_SOURCE_LANGUAGE
+    ocr_engine: str = DEFAULT_OCR_ENGINE
     hytrans_backend: str = "hdtrans"
     hytrans_model_id: str = DEFAULT_MODEL_ID
     hytrans_port: int = HYTRANS_DEFAULT_PORT
@@ -317,7 +322,7 @@ class AppSettings:
     overlayer_text_color: str = "#ffffff"
     overlayer_text_size: int = 28
     overlayer_text_font: str = "Malgun Gothic"
-    audio_stt_model: str = "parakeet"
+    audio_stt_model: str = DEFAULT_STT_MODEL
     audio_stt_precision: str = "int8"
     audio_chunk_preset: str = "BALANCED"
     script_always_on_top: bool = True
@@ -331,6 +336,25 @@ class AppSettings:
     script_translated_text_font: str = "Malgun Gothic"
     suppress_magpie_launch_notice: bool = False
     debug_logging: bool = False
+
+
+def normalize_language_settings(settings: AppSettings) -> AppSettings:
+    from hytrans.config import supports_source_language
+
+    language = normalize_source_language(settings.source_language)
+    backend = normalize_backend(settings.hytrans_backend)
+    model = normalize_model_id(settings.hytrans_model_id)
+    if not supports_source_language(backend, model, language):
+        backend, model = "local", PLAMO3_PROFILE.key
+    return replace(
+        settings,
+        source_language=language,
+        ocr_engine=normalize_ocr_engine(settings.ocr_engine, language),
+        hytrans_backend=backend,
+        hytrans_model_id=model,
+        audio_stt_model=normalize_stt_model(settings.audio_stt_model, language),
+        audio_stt_precision="int8",
+    )
 
 
 def _normalize_port(port: int, fallback: int) -> int:
@@ -537,10 +561,6 @@ def load_settings() -> AppSettings:
         value = readers[type(default)](section, name, fallback=default)
         setattr(settings, name, value)
     settings.realtime_ocr_interval = normalize_interval(settings.realtime_ocr_interval)
-    settings.hytrans_model_id = normalize_model_id(settings.hytrans_model_id)
-    settings.hytrans_backend = normalize_backend(settings.hytrans_backend)
-    settings.audio_stt_model = settings.audio_stt_model.lower()
-    settings.audio_stt_precision = settings.audio_stt_precision.lower()
     settings.audio_chunk_preset = settings.audio_chunk_preset.upper()
     settings.hytrans_port = _normalize_port(settings.hytrans_port, HYTRANS_DEFAULT_PORT)
     settings.overlayer_port = _normalize_port(
@@ -580,10 +600,6 @@ def load_settings() -> AppSettings:
     )
     settings.overlayer_text_size = max(8, min(96, settings.overlayer_text_size))
     settings.overlayer_text_font = _normalize_font_name(settings.overlayer_text_font)
-    if settings.audio_stt_model not in {"parakeet", "reazonspeech"}:
-        settings.audio_stt_model = "parakeet"
-    if settings.audio_stt_precision not in {"fp32", "int8"}:
-        settings.audio_stt_precision = "int8"
     if settings.audio_chunk_preset not in {"FAST", "BALANCED", "LONG"}:
         settings.audio_chunk_preset = "BALANCED"
     settings.script_bg_opacity = _bounded_float(
@@ -614,10 +630,11 @@ def load_settings() -> AppSettings:
         settings.global_hotkey,
         AppSettings().global_hotkey,
     )
-    return settings
+    return normalize_language_settings(settings)
 
 
 def save_settings(settings: AppSettings) -> bool:
+    settings = normalize_language_settings(settings)
     parser = configparser.ConfigParser()
     values = {
         name: getattr(settings, name)
@@ -626,8 +643,6 @@ def save_settings(settings: AppSettings) -> bool:
     values.update(
         global_hotkey=normalize_hotkey(settings.global_hotkey),
         realtime_ocr_interval=normalize_interval(settings.realtime_ocr_interval),
-        hytrans_backend=normalize_backend(settings.hytrans_backend),
-        hytrans_model_id=normalize_model_id(settings.hytrans_model_id),
     )
     for name in values:
         if name.endswith("_font"):

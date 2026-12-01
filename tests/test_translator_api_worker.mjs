@@ -105,6 +105,7 @@ function makePage(availability = "downloadable", apiPresent = true, hooks = {}) 
     document: { getElementById(id) { return elements[id]; } },
     window: { addEventListener(type, listener) { pageListeners.set(type, listener); } },
     location: { protocol: "http:", host: "127.0.0.1:8765", search: hooks.search || "" },
+    URLSearchParams,
     WebSocket: FakeWebSocket,
     setTimeout: fakeSetTimeout,
     clearTimeout: fakeClearTimeout,
@@ -176,6 +177,21 @@ test("unsupported browser reports an actionable fatal error", async () => {
   const fatal = page.sockets[0].sent.find((message) => message.type === "fatal");
   assert.match(fatal.message, /Translator API/);
   assert.match(fatal.message, /Edge|Chrome/);
+});
+
+test("configured English and Chinese prepare only the selected Korean pair", async () => {
+  for (const language of ["en", "zh"]) {
+    const page = makePage("downloadable", true, { search: `?sourceLanguage=${language}&manual=1` });
+    await until(() => page.sockets[0]?.sent.some((message) => message.type === "activation_required"));
+    assert.deepEqual(page.calls, [["availability", language, "ko"]]);
+    page.click();
+    await until(() => page.sockets[0].sent.some((message) => message.type === "ready"));
+    page.sockets[0].receive({ type: "translate", id: "default", text: "input" });
+    await until(() => page.sockets[0].sent.some((message) => message.id === "default"));
+    assert.equal(page.sockets[0].sent.find((message) => message.id === "default").text, `input (${language}:ko)`);
+    assert.deepEqual(page.calls, [["availability", language, "ko"], ["create", language, "ko", true]]);
+    page.pagehide();
+  }
 });
 
 test("later downloadable language pair asks the server for a fresh trusted click", async () => {

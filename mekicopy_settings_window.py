@@ -37,26 +37,24 @@ from hytrans.api_settings import (
     normalize_backend,
     validate_provider_settings,
 )
+from audio_capture_core import STT_MODELS, supports_stt_language
+from hytrans.config import supports_source_language
 from hytrans.model_files import MT15_PROFILE, PLAMO3_PROFILE, get_model_profile
 from mekicopy_hotkey import DEFAULT_GLOBAL_HOTKEY, parse_hotkey
 from mekicopy_realtime import REALTIME_INTERVALS, normalize_interval
 from mekicopy_settings import AppSettings, _geometry_size, _normalize_font_name, load_detached_geometry
 from mekicopy_theme import ACCENT_INK, BG, BORDER, DISABLED_FG, RoundedButton, configure_window_theme
 from service_ports import validate_unique_ports
+from source_languages import OCR_ENGINES, SOURCE_LANGUAGES, supports_ocr_language
 
+PLAMO_ENGINE_LABEL = "pLaMo-3 (로컬)"
 TRANSLATION_ENGINES = {
     BACKEND_LABELS["hdtrans"]: ("hdtrans", MT15_PROFILE),
     BACKEND_LABELS["translator_api"]: ("translator_api", MT15_PROFILE),
-    "pLaMo-3 (로컬)": ("local", PLAMO3_PROFILE),
+    PLAMO_ENGINE_LABEL: ("local", PLAMO3_PROFILE),
     BACKEND_LABELS["local"]: ("local", MT15_PROFILE),
     **{BACKEND_LABELS[provider]: (provider, MT15_PROFILE) for provider in PROVIDERS},
 }
-STT_MODEL_LABELS = {
-    "parakeet": "Parakeet TDT-CTC 0.6B 일본어 (기본, INT8)",
-    "reazonspeech": "ReazonSpeech 일본어 (INT8 / FP32)",
-}
-
-
 def _configure_dialog(dialog: QDialog, title: str, width: int, height: int) -> QVBoxLayout:
     dialog.setWindowTitle(title)
     dialog.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
@@ -470,9 +468,9 @@ class SettingsWindow(QDialog):
             page.addStretch()
             self.tabs.addTab(scroll, title)
         _footer(body, self.reject, self._on_save)
-        self._update_translation_controls()
+        self.source_language.currentIndexChanged.connect(self._update_language_controls)
+        self._update_language_controls()
         self._update_manual_translation_controls()
-        self._on_audio_stt_model_changed()
 
     def _build_general_page(self, page: QVBoxLayout, settings: AppSettings) -> None:
         windows = _section(page, "앱 동작")
@@ -485,6 +483,21 @@ class SettingsWindow(QDialog):
             windows, "MagPie 실행 안내 숨김", settings.suppress_magpie_launch_notice
         )
         self.debug_logging = _checkbox(windows, "오류 분석을 위한 디버그 로그 켜기", settings.debug_logging)
+
+        recognition = _form(_section(page, "원문 언어 및 OCR"))
+        self.source_language = _SettingsComboBox()
+        for key, label in SOURCE_LANGUAGES.items():
+            self.source_language.addItem(label, key)
+        self.source_language.setCurrentIndex(max(0, self.source_language.findData(settings.source_language)))
+        recognition.addRow("원문 언어", self.source_language)
+        self.ocr_engine = _SettingsComboBox()
+        for key, label in OCR_ENGINES.items():
+            self.ocr_engine.addItem(label, key)
+        self.ocr_engine.setCurrentIndex(max(0, self.ocr_engine.findData(settings.ocr_engine)))
+        recognition.addRow("OCR 모델", self.ocr_engine)
+        self.windows_ocr_help = _description("Windows OCR은 선택한 언어의 OCR 언어팩이 필요할 수 있습니다.")
+        recognition.addRow(self.windows_ocr_help)
+        self.ocr_engine.currentIndexChanged.connect(self._update_ocr_help)
 
         translation = _section(page, "번역 엔진")
         translation.addWidget(_description("화면 번역, 음성인식, 자막에서 함께 사용하는 설정입니다."))
@@ -563,21 +576,15 @@ class SettingsWindow(QDialog):
     def _build_audio_page(self, page: QVBoxLayout, settings: AppSettings) -> None:
         audio = _form(_section(page, "음성인식"))
         self.audio_stt_model = _SettingsComboBox()
-        for model, label in STT_MODEL_LABELS.items():
-            self.audio_stt_model.addItem(label, model)
+        for key, model in STT_MODELS.items():
+            self.audio_stt_model.addItem(model.label, key)
         self.audio_stt_model.setCurrentIndex(max(0, self.audio_stt_model.findData(settings.audio_stt_model)))
         audio.addRow("STT 모델", self.audio_stt_model)
-        self.audio_stt_precision = _SettingsComboBox()
-        self.audio_stt_precision.addItems(["int8", "fp32"])
-        self.audio_stt_precision.setCurrentText(settings.audio_stt_precision)
-        self._reazonspeech_precision = self.audio_stt_precision.currentText()
-        audio.addRow("정밀도", self.audio_stt_precision)
         self.audio_capture_port = _number_field(audio, "MekiAudioCapture 포트", settings.audio_capture_port, 1, 65535)
         self.audio_chunk_preset = _SettingsComboBox()
         self.audio_chunk_preset.addItems(["FAST", "BALANCED", "LONG"])
         self.audio_chunk_preset.setCurrentText(settings.audio_chunk_preset)
         audio.addRow("음성 구간 길이", self.audio_chunk_preset)
-        self.audio_stt_model.currentIndexChanged.connect(self._on_audio_stt_model_changed)
 
         script = _section(page, "MekiScript")
         self.script_topmost = _checkbox(script, "MekiScript를 항상 위로", settings.script_always_on_top)
@@ -591,7 +598,7 @@ class SettingsWindow(QDialog):
         self.script_original_color = _ColorButton(self, "원문 자막 글자색", settings.script_original_text_color)
         original.addRow("글자색", self.script_original_color)
         self.script_original_size = _number_field(original, "글자 크기", settings.script_original_text_size, 8, 96)
-        self.script_original_font = _font_picker(QFontDatabase.WritingSystem.Japanese, settings.script_original_text_font)
+        self.script_original_font = _font_picker(QFontDatabase.WritingSystem.Any, settings.script_original_text_font)
         original.addRow("글꼴", self.script_original_font)
 
         translated = _form(_section(page, "번역 자막"))
@@ -619,7 +626,8 @@ class SettingsWindow(QDialog):
             if model == PLAMO3_PROFILE:
                 text += " · Built with PLaMo"
         elif backend == "translator_api":
-            text = "브라우저 내장 Translator API · 일본어 → 한국어 (첫 사용 시 모델 다운로드)"
+            language = self.source_language.currentText()
+            text = f"브라우저 내장 Translator API · {language} → 한국어 (첫 사용 시 모델 다운로드)"
         elif backend == "hdtrans":
             text = "hdTrans · 일본어 → 한국어 · 브라우저/API 키 불필요 · Lite 첫 사용 시 다운로드"
         else:
@@ -638,12 +646,34 @@ class SettingsWindow(QDialog):
     def _restore_default_global_hotkey(self) -> None:
         self.global_hotkey_entry.setText(DEFAULT_GLOBAL_HOTKEY)
 
-    def _on_audio_stt_model_changed(self) -> None:
-        is_parakeet = self.audio_stt_model.currentData() == "parakeet"
-        if is_parakeet and self.audio_stt_precision.isEnabled():
-            self._reazonspeech_precision = self.audio_stt_precision.currentText()
-        self.audio_stt_precision.setCurrentText("int8" if is_parakeet else self._reazonspeech_precision)
-        self.audio_stt_precision.setEnabled(not is_parakeet)
+    def _update_ocr_help(self) -> None:
+        self.windows_ocr_help.setVisible(self.ocr_engine.currentData() == "windows")
+
+    def _update_language_controls(self) -> None:
+        language = self.source_language.currentData()
+
+        def update_options(combo, supported, fallback):
+            for index in range(combo.count()):
+                item = combo.model().item(index)
+                compatible = supported(index)
+                item.setEnabled(compatible)
+                item.setToolTip("" if compatible else "선택한 원문 언어를 지원하지 않습니다.")
+            if not supported(combo.currentIndex()):
+                combo.setCurrentIndex(fallback)
+
+        update_options(self.ocr_engine, lambda i: supports_ocr_language(self.ocr_engine.itemData(i), language),
+                       self.ocr_engine.findData("ppocr_v6_small"))
+        update_options(self.audio_stt_model, lambda i: supports_stt_language(self.audio_stt_model.itemData(i), language),
+                       self.audio_stt_model.findData("cohere"))
+
+        def supports_translation(index):
+            backend, model = TRANSLATION_ENGINES[self.hytrans_backend.itemText(index)]
+            return supports_source_language(backend, model.key, language)
+
+        update_options(self.hytrans_backend, supports_translation,
+                       self.hytrans_backend.findText(PLAMO_ENGINE_LABEL))
+        self._update_ocr_help()
+        self._update_translation_controls()
 
     def _collect_settings(self) -> AppSettings:
         current = self.owner.settings
@@ -676,6 +706,8 @@ class SettingsWindow(QDialog):
             detached_fixed_height=detached_size[1] if detached_size else current.detached_fixed_height,
             realtime_ocr_enabled=self.realtime_ocr_enabled.isChecked(),
             realtime_ocr_interval=normalize_interval(self.realtime_ocr_interval.currentText()),
+            source_language=self.source_language.currentData(),
+            ocr_engine=self.ocr_engine.currentData(),
             hytrans_backend=backend,
             hytrans_model_id=model.key,
             hytrans_port=ports[0],
@@ -692,7 +724,7 @@ class SettingsWindow(QDialog):
             overlayer_text_size=self.overlayer_text_size.value(),
             overlayer_text_font=self.overlayer_text_font.currentText(),
             audio_stt_model=self.audio_stt_model.currentData(),
-            audio_stt_precision=self.audio_stt_precision.currentText(),
+            audio_stt_precision="int8",
             audio_chunk_preset=self.audio_chunk_preset.currentText(),
             script_always_on_top=self.script_topmost.isChecked(),
             script_bg_color=self.script_bg_color.color(),

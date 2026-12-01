@@ -266,12 +266,17 @@ function cleanTranslationOutput(text) {
     .trimStart();
 }
 
-function buildPrompt(inputText) {
+function buildPrompt(inputText, sourceLanguage = config?.sourceLanguage) {
+  const sourceCode = sourceLanguage?.toLowerCase().split("-")[0];
+  if (sourceCode === "zh") {
+    return `将以下文本翻译为韩语，注意只需要输出翻译后的结果，不要额外解释：\n\n${inputText}`;
+  }
   const target = config?.target || "Korean";
   const template =
     config?.promptTemplate ||
     "Translate the following segment into {target}, without additional explanation.\n\n{text}";
-  const values = { source: config?.source || "Japanese", target, text: inputText };
+  const source = { ja: "Japanese", en: "English" }[sourceCode] || config?.source || "Japanese";
+  const values = { source, target, text: inputText };
   return String(template).replace(/\{(source|target|text)\}/g, (_, key) => values[key]);
 }
 
@@ -297,12 +302,18 @@ function expandPlamoByteFallback(tokenizer, inputText) {
   }).join("");
 }
 
-function buildPlamoPrompt(tokenizer, inputText, targetLang) {
-  // TeamFlaxia's model card specifies the PFML3 chat template with target_lang.
+function buildPlamoPrompt(tokenizer, inputText, targetLang, sourceLanguage) {
+  // Let PLaMo detect the script for Chinese when neither script was selected.
+  const sourceLang = sourceLanguage?.toLowerCase();
   // The text-generation pipeline already inserts the tokenizer's BOS token.
   const prompt = tokenizer.apply_chat_template(
     [{ role: "user", content: expandPlamoByteFallback(tokenizer, inputText) }],
-    { target_lang: targetLang, add_generation_prompt: true, tokenize: false },
+    {
+      target_lang: targetLang,
+      ...(sourceLang && sourceLang !== "zh" ? { source_lang: sourceLang } : {}),
+      add_generation_prompt: true,
+      tokenize: false,
+    },
   );
   const bos = tokenizer.bos_token;
   return bos && prompt.startsWith(bos) ? prompt.slice(bos.length) : prompt;
@@ -733,9 +744,10 @@ async function handleTranslateRequest(req) {
       max_new_tokens: req.max_new_tokens ?? config.maxNewTokens ?? 2048,
       do_sample: false,
     };
+    const sourceLanguage = req.sourceLanguage ?? config.sourceLanguage;
     const prompt = config.targetLang
-      ? buildPlamoPrompt(generator.tokenizer, req.text, config.targetLang)
-      : [{ role: "user", content: buildPrompt(req.text) }];
+      ? buildPlamoPrompt(generator.tokenizer, req.text, config.targetLang, sourceLanguage)
+      : [{ role: "user", content: buildPrompt(req.text, sourceLanguage) }];
     if (config.targetLang) {
       generationOptions.return_full_text = false;
     }

@@ -18,6 +18,7 @@ import numpy as np
 import audio_capture_core
 import meki_audio_capture
 from audio_capture_core import (
+    COHERE_MODEL_DIRECTORY,
     DEFAULT_STT_MODEL,
     MODEL_FILE_HASHES,
     MODEL_FILE_SIZES,
@@ -27,6 +28,8 @@ from audio_capture_core import (
     create_recognizer,
     effective_stt_precision,
     model_root_candidates,
+    normalize_stt_model,
+    supports_stt_language,
     validate_tokens_file,
 )
 
@@ -130,12 +133,30 @@ class VadPresetTests(unittest.TestCase):
                 self.assertEqual(VAD_PRESETS[preset_name], values)
 
 class SttModelTests(unittest.TestCase):
-    def test_parakeet_is_the_default_and_reazonspeech_is_selectable(self) -> None:
+    def test_english_overlap_only_removes_complete_words(self) -> None:
+        for previous, current, expected in (
+            ("We can breathe", "there is air", "there is air"),
+            ("I said the", "their dog", "their dog"),
+            ("I saw the dog", "The dog was brown", "was brown"),
+            ("I don't", "don't forget", "forget"),
+        ):
+            with self.subTest(previous=previous, current=current):
+                self.assertEqual(
+                    audio_capture_core.remove_overlap(previous, current, source_language="en"), expected
+                )
+
+    def test_model_compatibility_and_precision(self) -> None:
         self.assertEqual(DEFAULT_STT_MODEL, "parakeet")
-        self.assertIn(DEFAULT_STT_MODEL, STT_MODELS)
-        self.assertIn("reazonspeech", STT_MODELS)
+        self.assertEqual(set(STT_MODELS), {"parakeet", "cohere"})
         self.assertEqual(effective_stt_precision("parakeet", "fp32"), "int8")
-        self.assertEqual(effective_stt_precision("reazonspeech", "fp32"), "fp32")
+        self.assertEqual(effective_stt_precision("cohere", "fp32"), "int8")
+        self.assertTrue(supports_stt_language("parakeet", "ja"))
+        self.assertEqual(normalize_stt_model("reazonspeech", "ja"), "parakeet")
+        for language in ("ja", "en", "zh"):
+            self.assertTrue(supports_stt_language("cohere", language))
+        for language in ("en", "zh"):
+            self.assertFalse(supports_stt_language("parakeet", language))
+            self.assertEqual(normalize_stt_model("parakeet", language), "cohere")
 
     def test_parakeet_archive_asset_manifest_is_complete(self) -> None:
         model = STT_MODELS["parakeet"]
@@ -146,7 +167,18 @@ class SttModelTests(unittest.TestCase):
             self.assertIn(key, MODEL_FILE_SIZES)
             self.assertIn(key, MODEL_FILE_HASHES)
 
-    def test_recognizer_factory_uses_nemo_ctc_for_parakeet(self) -> None:
+    def test_cohere_archive_manifest_requires_external_encoder_weights(self) -> None:
+        model = STT_MODELS["cohere"]
+        self.assertTrue(model.archive_url.endswith(f"{COHERE_MODEL_DIRECTORY}.tar.bz2"))
+        paths = audio_capture_core._model_paths(Path("models"), "cohere")
+        self.assertEqual(paths["encoder_data"].name, f"{paths['encoder'].name}.data")
+        self.assertEqual({path.name for name, path in paths.items() if name != "vad"}, set(model.required_files))
+        for filename in model.required_files:
+            key = f"{COHERE_MODEL_DIRECTORY}/{filename}"
+            self.assertIn(key, MODEL_FILE_SIZES)
+            self.assertIn(key, MODEL_FILE_HASHES)
+
+    def test_recognizer_factory_routes_model_and_language(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             parakeet = root / PARAKEET_MODEL_DIRECTORY
@@ -156,23 +188,13 @@ class SttModelTests(unittest.TestCase):
             parakeet_tokens = parakeet / "tokens.txt"
             parakeet_tokens.write_text("<blk> 0\n", encoding="utf-8")
 
-            reazon = root / "reazonspeech-ja"
-            reazon.mkdir()
-            reazon_tokens = reazon / "tokens.txt"
-            reazon_tokens.write_text("<blk> 0\n", encoding="utf-8")
-            reazon_paths = {
-                "tokens": reazon_tokens,
-                "encoder": reazon / "encoder.int8.onnx",
-                "decoder": reazon / "decoder.onnx",
-                "joiner": reazon / "joiner.int8.onnx",
-            }
-            for path in reazon_paths.values():
-                if path != reazon_tokens:
-                    path.touch()
+            cohere_paths = audio_capture_core._model_paths(root, "cohere")
+            cohere_paths["tokens"].parent.mkdir()
+            cohere_paths["tokens"].write_text("<unk> 0\n", encoding="utf-8")
 
             offline_recognizer = types.SimpleNamespace(
                 from_nemo_ctc=mock.Mock(return_value="parakeet-recognizer"),
-                from_transducer=mock.Mock(return_value="reazon-recognizer"),
+                from_cohere_transcribe=mock.Mock(return_value="cohere-recognizer"),
             )
             fake_sherpa = types.SimpleNamespace(OfflineRecognizer=offline_recognizer)
             with mock.patch.dict(sys.modules, {"sherpa_onnx": fake_sherpa}):
@@ -184,10 +206,14 @@ class SttModelTests(unittest.TestCase):
                     ),
                     "parakeet-recognizer",
                 )
-                self.assertEqual(
-                    create_recognizer(reazon_paths, model_key="reazonspeech"),
-                    "reazon-recognizer",
-                )
+                for language in ("ja", "en", "zh"):
+                    self.assertEqual(
+                        create_recognizer(cohere_paths, model_key="cohere", source_language=language),
+                        "cohere-recognizer",
+                    )
+                    self.assertEqual(offline_recognizer.from_cohere_transcribe.call_args.kwargs["language"], language)
+                with self.assertRaises(ValueError):
+                    create_recognizer({}, model_key="parakeet", source_language="en")
 
             parakeet_call = offline_recognizer.from_nemo_ctc.call_args.kwargs
             self.assertEqual(parakeet_call["model"], str(parakeet_model))
@@ -197,8 +223,8 @@ class SttModelTests(unittest.TestCase):
             self.assertEqual(parakeet_call["decoding_method"], "greedy_search")
             self.assertEqual(parakeet_call["provider"], "cpu")
             self.assertEqual(
-                offline_recognizer.from_transducer.call_args.kwargs["encoder"],
-                str(reazon_paths["encoder"]),
+                offline_recognizer.from_cohere_transcribe.call_args.kwargs["encoder"],
+                str(cohere_paths["encoder"]),
             )
 
     def test_explicit_shared_model_root_prevents_subtitle_model_duplication(self) -> None:
@@ -231,12 +257,13 @@ class TranslationRequestTests(unittest.TestCase):
                 "こんにちは",
                 timeout=123,
                 realtime=True,
+                source_language="en",
             )
 
         self.assertEqual(actual, "안녕하세요")
         self.assertEqual(
             post_json.call_args.args,
-            ("http://hytrans/translate?format=json", {"text": "こんにちは", "realtime": True}),
+            ("http://hytrans/translate?format=json", {"text": "こんにちは", "realtime": True, "sourceLanguage": "en"}),
         )
         self.assertEqual(post_json.call_args.kwargs, {"timeout": 123})
 
@@ -302,27 +329,75 @@ class CaptureControllerTests(unittest.TestCase):
         self.assertFalse(changed)
         self.assertEqual(controller.state, "RECORDING")
 
-    def test_configure_is_rejected_after_start_reserves_state(self) -> None:
+    def test_configuration_waits_for_current_session_and_merges_partial_updates(self) -> None:
         controller = self._controller()
         controller.state = "STARTING"
-        with self.assertRaisesRegex(RuntimeError, "설정을 바꿀 수 없습니다"):
-            controller.configure({"precision": "fp32"})
+        controller.session_options = controller._configuration()
+        controller.configure({"sourceLanguage": "en", "sttModel": "cohere"})
+        controller.configure({"preset": "FAST"})
+        self.assertTrue(controller.health()["configurationPending"])
+        self.assertEqual(controller.health()["sourceLanguage"], "ja")
+        self.assertEqual(controller.stt_model, "parakeet")
+        with mock.patch.object(controller, "prepare_models") as prepare_models:
+            controller._set_state_for_session(0, "READY", "done")
+        prepare_models.assert_called_once()
+        self.assertFalse(controller.health()["configurationPending"])
+        self.assertEqual(controller.health()["sourceLanguage"], "en")
+        self.assertEqual(controller.stt_model, "cohere")
+        self.assertEqual(controller.preset, "FAST")
+        self.assertEqual(controller.session_options.source_language, "ja")
+        self.assertEqual(controller.session_options.stt_model, "parakeet")
 
-    def test_default_controller_uses_parakeet_int8_and_allows_reazon_fp32(self) -> None:
+    def test_language_only_configuration_selects_a_compatible_model(self) -> None:
         controller = self._controller()
         self.assertEqual(controller.stt_model, "parakeet")
         self.assertEqual(controller.precision, "int8")
         with mock.patch.object(controller, "prepare_models") as prepare_models:
-            controller.configure({"sttModel": "reazonspeech", "precision": "fp32"})
-        self.assertEqual(controller.stt_model, "reazonspeech")
-        self.assertEqual(controller.precision, "fp32")
+            controller.configure({"sourceLanguage": "zh", "precision": "fp32"})
+        self.assertEqual(controller.stt_model, "cohere")
+        self.assertEqual(controller.precision, "int8")
         prepare_models.assert_called_once()
+        with self.assertRaises(ValueError):
+            controller.configure({"sttModel": "parakeet"})
+        self.assertEqual(controller.stt_model, "cohere")
+
+    def test_configuration_can_change_models_after_initial_download(self) -> None:
+        controller = self._controller()
+        started = threading.Event()
+        release = threading.Event()
+        second_model_started = threading.Event()
+
+        def download(_app_dir, _resource_dir, stt_model, _precision, **_kwargs):
+            if stt_model == "parakeet":
+                started.set()
+                self.assertTrue(release.wait(2))
+            else:
+                second_model_started.set()
+            return {"vad": Path("vad.onnx")}
+
+        with mock.patch.object(meki_audio_capture, "ensure_models", side_effect=download):
+            controller.prepare_models()
+            self.assertTrue(started.wait(2))
+            controller.configure({"sourceLanguage": "zh", "sttModel": "cohere"})
+            self.assertTrue(controller.health()["configurationPending"])
+            release.set()
+            self.assertTrue(second_model_started.wait(2))
+            thread = controller.model_thread
+            if thread is not None:
+                thread.join(2)
+        self.assertEqual(controller.state, "READY")
+        self.assertEqual(controller.prepared_models_model, "cohere")
+        self.assertFalse(controller.health()["configurationPending"])
 
     def test_cli_defaults_select_parakeet_int8(self) -> None:
         with mock.patch.object(sys, "argv", ["MekiAudioCapture"]):
             args = meki_audio_capture.parse_args()
         self.assertEqual(args.stt_model, "parakeet")
         self.assertEqual(args.precision, "int8")
+        self.assertEqual(args.source_language, "ja")
+        with mock.patch.object(sys, "argv", ["MekiAudioCapture", "--source-language", "en"]):
+            args = meki_audio_capture.parse_args()
+        self.assertEqual(args.stt_model, "cohere")
 
     def test_realtime_start_preparation_does_not_block_the_calling_thread(self) -> None:
         controller = self._controller()
@@ -351,11 +426,11 @@ class CaptureControllerTests(unittest.TestCase):
         controller = self._controller()
         entered = threading.Event()
         release = threading.Event()
-        received: list[tuple[int, tuple[str, str, str, str, str, bool]]] = []
+        received: list[tuple[int, meki_audio_capture.CaptureOptions]] = []
 
         def hold_start(
             generation: int,
-            session_options: tuple[str, str, str, str, str, bool],
+            session_options: meki_audio_capture.CaptureOptions,
         ) -> None:
             received.append((generation, session_options))
             entered.set()
@@ -371,20 +446,13 @@ class CaptureControllerTests(unittest.TestCase):
             start_thread.join(timeout=1)
 
         self.assertEqual(len(received), 1)
-        self.assertFalse(received[0][1][-1])
+        self.assertFalse(received[0][1].realtime_translation)
 
     def test_standard_start_unpacks_the_realtime_flag_before_using_it(self) -> None:
         controller = self._controller()
         controller._session_generation = 1
         controller.state = "STARTING"
-        session_options = (
-            controller.stt_model,
-            controller.precision,
-            controller.preset,
-            controller.script_url,
-            controller.hytrans_url,
-            False,
-        )
+        session_options = controller._configuration()
 
         with tempfile.TemporaryDirectory() as temporary:
             record_thread = mock.Mock()
@@ -409,14 +477,7 @@ class CaptureControllerTests(unittest.TestCase):
         controller = self._controller()
         controller._session_generation = 1
         controller.state = "STARTING"
-        session_options = (
-            controller.stt_model,
-            controller.precision,
-            controller.preset,
-            controller.script_url,
-            controller.hytrans_url,
-            True,
-        )
+        session_options = controller._configuration(realtime_translation=True)
         live_session = mock.Mock()
         record_thread = mock.Mock()
 
@@ -475,14 +536,7 @@ class CaptureControllerTests(unittest.TestCase):
         record_thread = mock.Mock()
         record_thread.is_alive.return_value = True
         live_session = mock.Mock()
-        session_options = (
-            controller.stt_model,
-            controller.precision,
-            controller.preset,
-            controller.script_url,
-            controller.hytrans_url,
-            True,
-        )
+        session_options = controller._configuration(realtime_translation=True)
         with mock.patch.object(controller, "_reap_unresponsive_recording") as reaper:
             controller._finish_and_process(
                 generation=1,
@@ -562,7 +616,7 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
             start_time=0.0,
             end_time=0.032,
             duration=0.032,
-            text_ja="こんにちは",
+            text="こんにちは",
             is_forced_cut=False,
             stt_latency=0.01,
         )
@@ -606,17 +660,17 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
 
             @staticmethod
             def decode_stream(stream: FakeStream) -> None:
-                stream.result.text = "こんにちは"
+                stream.result.text = "Hello"
 
         fake_vad = FakeVad()
         fake_recognizer = FakeRecognizer()
         deliveries: list[tuple[str, str, str]] = []
         statuses: list[str] = []
-        realtime_flags: list[bool] = []
+        realtime_options: list[tuple[bool, str]] = []
         append_seen = threading.Event()
 
         def append(script_url: str, result: object, *, entry_id: str | None = None) -> None:
-            deliveries.append(("append", str(entry_id), result.text_ja))
+            deliveries.append(("append", str(entry_id), result.text))
             append_seen.set()
 
         def translate(
@@ -625,9 +679,10 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
             timeout: float,
             *,
             realtime: bool = False,
-              context_owner: str | None = None,
+            context_owner: str | None = None,
+            source_language: str = "ja",
         ) -> str:
-            realtime_flags.append(realtime)
+            realtime_options.append((realtime, source_language))
             deliveries.append(("translate", hytrans_url, text))
             return "안녕하세요"
 
@@ -642,13 +697,14 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
 
         session = meki_audio_capture.RealtimeTranslationSession(
             {"vad": Path("vad.onnx")},
-            "parakeet",
+            "cohere",
             "int8",
             "BALANCED",
             "http://script",
             "http://hytrans",
             "live-session",
             statuses.append,
+            source_language="en",
         )
         # Four clear frames meet BALANCED's minimum speech. Its trailing
         # silence finalizes the utterance before recording is stopped.
@@ -683,16 +739,17 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
         )
         create_recognizer.assert_called_once_with(
             {"vad": Path("vad.onnx")},
-            model_key="parakeet",
+            model_key="cohere",
             precision="int8",
             num_threads=meki_audio_capture.REALTIME_STT_NUM_THREADS,
+            source_language="en",
         )
         self.assertEqual([len(window) for window in fake_vad.accepted_windows], [512] * 28)
         self.assertEqual(
             deliveries,
             [
-                ("append", "live-session-1", "こんにちは"),
-                ("translate", "http://hytrans", "こんにちは"),
+                ("append", "live-session-1", "Hello"),
+                ("translate", "http://hytrans", "Hello"),
                 ("translation", "live-session-1", "안녕하세요"),
             ],
         )
@@ -701,7 +758,7 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
         self.assertEqual(summary.delivery_failures, 0)
         self.assertFalse(session._stt_thread.is_alive())
         self.assertFalse(session._translation_thread.is_alive())
-        self.assertEqual(realtime_flags, [True])
+        self.assertEqual(realtime_options, [(True, "en")])
         self.assertTrue(any("번역 1개" in status for status in statuses))
 
     @staticmethod
@@ -945,14 +1002,7 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
             dropped_segments=0,
         )
         controller.realtime_session = live_session
-        session_options = (
-            controller.stt_model,
-            controller.precision,
-            controller.preset,
-            controller.script_url,
-            controller.hytrans_url,
-            True,
-        )
+        session_options = controller._configuration(realtime_translation=True)
 
         with tempfile.TemporaryDirectory() as temporary:
             session_dir = Path(temporary) / "session"
@@ -1004,7 +1054,7 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
         ):
             batch_mock.assert_not_called()
         self.assertEqual(controller.state, "READY")
-        self.assertIn("실시간으로 일본어 2개", controller.status)
+        self.assertIn("실시간으로 발화 2개", controller.status)
         self.assertIsNone(controller.realtime_session)
 
 

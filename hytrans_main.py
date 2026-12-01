@@ -25,10 +25,17 @@ from hytrans.app import (
 )
 from hytrans.browser import BrowserManager
 from hytrans.api_settings import BACKEND_LABELS, BROWSER_BACKENDS
-from hytrans.config import DEFAULT_OVERLAY_URL, DEFAULT_PORT, HOST, configure_server
+from hytrans.config import (
+    DEFAULT_OVERLAY_URL,
+    DEFAULT_PORT,
+    HOST,
+    configure_server,
+    supports_source_language,
+)
 from hytrans.logging_setup import configure_logging, debug, error
 from hytrans.model_files import DEFAULT_MODEL_ID, SUPPORTED_MODEL_IDS, normalize_model_id
 from runtime_paths import DATA_DIR_ENV, FORCE_DATA_DIR_ENV, app_root, fallback_app_data_dirs
+from source_languages import DEFAULT_SOURCE_LANGUAGE, SOURCE_LANGUAGES
 from system_logging import capture_windowed_streams, install_exception_hooks
 
 def prepare_windowed_streams() -> None:
@@ -65,11 +72,12 @@ def _saved_model_id() -> str:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="HYTrans Japanese to Korean server")
+    parser = argparse.ArgumentParser(description="HYTrans Japanese, English, and Chinese to Korean server")
     parser.add_argument("--host", default=HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--overlay-url", default=DEFAULT_OVERLAY_URL)
     parser.add_argument("--backend", choices=tuple(BACKEND_LABELS), default="local")
+    parser.add_argument("--source-language", choices=tuple(SOURCE_LANGUAGES), default=DEFAULT_SOURCE_LANGUAGE)
     parser.add_argument("--api-config", help="path to encrypted translation API settings; never pass keys on the command line")
     parser.add_argument("--self-test-api", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--self-test-hdtrans", action="store_true", help=argparse.SUPPRESS)
@@ -90,6 +98,8 @@ def parse_args() -> argparse.Namespace:
     args = parser.parse_args()
     if args.model_id is None:
         args.model_id = _saved_model_id()
+    if not supports_source_language(args.backend, args.model_id, args.source_language):
+        parser.error(f"{BACKEND_LABELS[args.backend]} does not support source language {args.source_language}")
     return args
 
 
@@ -154,6 +164,7 @@ def main() -> int:
         model_id=args.model_id,
         backend=args.backend,
         api_config=args.api_config,
+        source_language=args.source_language,
     )
     configure_logging(args.debug_log)
     install_exception_hooks()
@@ -167,6 +178,8 @@ def main() -> int:
         "translator_api_worker.html" if args.backend == "translator_api" else "worker.html"
     )
     worker_url = f"http://{args.host}:{args.port}/{worker_page}"
+    if args.backend == "translator_api":
+        worker_url += f"?sourceLanguage={args.source_language}"
     configure_worker_opener(
         lambda: browser.start(worker_url, translator_api=args.backend == "translator_api")
         if args.backend in BROWSER_BACKENDS else None

@@ -202,6 +202,7 @@ def request_translation_and_show(
     is_cancelled: Callable[[], bool] | None = None,
     wait_for_display: bool = False,
     context_owner: str = "ocr",
+    source_language: str | None = None,
 ) -> str | dict:
     """Translate text through HYTrans and publish it to a verified overlay.
 
@@ -214,6 +215,9 @@ def request_translation_and_show(
     """
     hytrans_base = hytrans_url.rstrip("/")
     overlayer_base = overlayer_url.rstrip("/")
+    payload = {"text": text, "contextOwner": context_owner}
+    if source_language is not None:
+        payload["sourceLanguage"] = source_language
     def check_cancelled() -> None:
         if is_cancelled is not None and is_cancelled():
             raise RuntimeError("실시간 OCR 요청이 취소되었습니다.")
@@ -235,7 +239,7 @@ def request_translation_and_show(
         # owned by HYTrans until the DLL returns.
         response = _json_request(
             f"{hytrans_base}/translate?format=json",
-            {"text": text, "contextOwner": context_owner},
+            payload,
             timeout=timeout, method="POST",
         )
         translated = _validated_translation_text(response)
@@ -279,11 +283,7 @@ def request_translation_and_show(
             finished.set()
     response = _json_request(
         f"{hytrans_base}/translate-and-show",
-        {
-            "text": text,
-            "overlayUrl": f"{overlayer_base}/show",
-            "contextOwner": context_owner,
-        },
+        {**payload, "overlayUrl": f"{overlayer_base}/show"},
         timeout=timeout,
         method="POST",
     )

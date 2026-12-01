@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -209,12 +211,13 @@ class OcrTranslationTests(unittest.TestCase):
             mekicopy_ocr.ocr_and_translate(
                 10, 20, 300, 100, parent=parent, on_translation_complete=complete
             )
-        capture.assert_called_once_with(10, 20, 300, 100, parent=parent)
+        capture.assert_called_once_with(10, 20, 300, 100, parent=parent, settings=settings)
         request = translate.call_args
         self.assertEqual(request.args, ("原文",))
         self.assertEqual(request.kwargs["hytrans_url"], "http://127.0.0.1:7996")
         self.assertEqual(request.kwargs["overlayer_url"], "http://127.0.0.1:7997")
         self.assertEqual(request.kwargs["overlayer_config"]["text_color"], "#123456")
+        self.assertEqual(request.kwargs["source_language"], "ja")
         complete.assert_called_once_with()
         feedback.assert_called_once()
 
@@ -333,6 +336,59 @@ class OcrCancellationTests(unittest.TestCase):
             self.assertEqual(mekicopy_ocr.recognize_image(Image.new("RGB", (10, 10)),
                                                        is_cancelled=cancelled), "hello")
         get_engine.assert_called_once_with(cancelled)
+
+
+class MultilingualOcrTests(unittest.TestCase):
+    def test_japanese_only_meikiocr_rejects_other_languages_before_loading(self):
+        from PIL import Image
+
+        with mock.patch.object(mekicopy_ocr, "_get_ocr_engine") as load:
+            with self.assertRaisesRegex(mekicopy_ocr.OcrError, "영어"):
+                mekicopy_ocr.recognize_image(Image.new("RGB", (40, 40)), source_language="en")
+        load.assert_not_called()
+
+    def test_identical_windows_frame_does_not_reuse_result_from_another_language(self):
+        from PIL import Image
+
+        image = Image.new("RGB", (40, 40))
+        with mock.patch(
+            "mekicopy_windows_ocr.recognize_windows",
+            side_effect=[[{"text": "English"}], [{"text": "中文"}]],
+        ) as backend:
+            self.assertEqual(mekicopy_ocr.recognize_image(image, ocr_engine="windows",
+                                                       source_language="en"), "English")
+            self.assertEqual(mekicopy_ocr.recognize_image(image.copy(), ocr_engine="windows",
+                                                       source_language="en"), "English")
+            self.assertEqual(mekicopy_ocr.recognize_image(image, ocr_engine="windows",
+                                                       source_language="zh"), "中文")
+        self.assertEqual([call.args[1] for call in backend.call_args_list], ["en", "zh"])
+
+    def test_windows_tags_prefer_installed_variants_and_never_choose_a_different_language(self):
+        from mekicopy_windows_ocr import _language_tags
+
+        installed = ["ja", "KO", "en-AU", "zh-Hant", "zh-Hans"]
+        self.assertEqual(_language_tags("en", installed), ["en-AU"])
+        self.assertEqual(_language_tags("zh", installed), ["zh-Hans", "zh-Hant"])
+        self.assertEqual(_language_tags("ja", ["en-US", "ko"]), [])
+
+    def test_bundled_ppocr_rejects_correct_size_with_wrong_hash(self):
+        import hashlib
+        from mekicopy_ppocr import ModelFile, ensure_ppocr_models
+
+        fixture = b"model"
+        asset = ModelFile("det.onnx", "example", "abc", len(fixture), hashlib.sha256(fixture).hexdigest())
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary) / "ppocr_v6_small"
+            directory.mkdir()
+            target = directory / asset.name
+            target.write_bytes(b"other")
+            with mock.patch("mekicopy_ppocr.PP_OCR_MODELS", {"ppocr_v6_small": (asset,)}):
+                with self.assertRaises(FileNotFoundError):
+                    ensure_ppocr_models("ppocr_v6_small", bundled_roots=(directory.parent,),
+                                        allow_download=False)
+                target.write_bytes(fixture)
+                self.assertEqual(ensure_ppocr_models("ppocr_v6_small", bundled_roots=(directory.parent,),
+                                                     allow_download=False), directory)
 
 
 class DetachedOcrProgressTests(unittest.TestCase):

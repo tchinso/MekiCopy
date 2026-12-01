@@ -4,7 +4,7 @@
 
 ## 번역 서비스 선택
 
-`설정 → 일반`에서 서비스를 선택합니다. 화면 번역·소리 번역·영상 자막 생성은 모두 같은 HYTrans 서비스와 설정을 사용합니다. 기본 번역 방향은 일본어 → 한국어입니다.
+`설정 → 일반`에서 원문 언어와 서비스를 선택합니다. 화면 번역·소리 번역·영상 자막 생성은 모두 같은 HYTrans 서비스와 설정을 사용합니다. 일본어가 기본값이며 영어와 중국어를 선택할 수 있습니다. 번역 결과는 한국어입니다.
 
 | 서비스 | 준비 사항 | 모델·데이터 위치 |
 |---|---|---|
@@ -21,7 +21,7 @@ HYTrans를 직접 실행할 때는 MekiCopy에 저장한 로컬 모델을 사용
 
 ## 번역 오버레이
 
-1. 시작 화면에서 **화면에 나오는 일본어를 번역**을 선택합니다.
+1. 시작 화면에서 **화면에 나오는 텍스트 번역**을 선택합니다.
 2. `설정 → 일반`에서 번역 서비스를, `실시간/수동 번역`에서 수동 또는 실시간 번역 모드를 선택하고 저장합니다.
 3. `도구`에서 **번역 엔진 실행**(HYTrans), **번역결과 표시기 실행**(MekiOverlayer)을 누릅니다.
 4. 번역 준비가 완료되면 `영역 설정`에서 확정 영역을 설정하고 `행동`에서 **번역 후 표시** 또는 **실시간 OCR 시작**을 누릅니다.
@@ -70,7 +70,7 @@ UTF-8의 `일본어<TAB>한국어` 형식과 공식 선택 필드를 사용합�
 
 ## pLaMo-3
 
-**Built with PLaMo.** TeamFlaxia의 0.8B ONNX 변환본을 사용합니다. 모델 카드의 `target_lang=ko` 채팅 템플릿으로 일본어에서 한국어로 번역합니다. Lite는 첫 실행 시 모델을 다운로드하고 Full에는 모델이 포함됩니다. 모델에는 PLaMo Community License가 적용됩니다. [모델 카드](https://huggingface.co/TeamFlaxia/plamo-3-translate-0.8b-onnx) · [라이선스](https://huggingface.co/pfnet/plamo-3-translate-0.8b/blob/c5a33c561bc6a4fbac38c3460bbb384e15c0b231/LICENSE/en)
+**Built with PLaMo.** TeamFlaxia의 0.8B ONNX 변환본을 사용합니다. 모델 카드의 `target_lang=ko` 채팅 템플릿으로 일본어·영어·중국어를 한국어로 번역합니다. Lite는 첫 실행 시 모델을 다운로드하고 Full에는 모델이 포함됩니다. 모델에는 PLaMo Community License가 적용됩니다. [모델 카드](https://huggingface.co/TeamFlaxia/plamo-3-translate-0.8b-onnx) · [라이선스](https://huggingface.co/pfnet/plamo-3-translate-0.8b/blob/c5a33c561bc6a4fbac38c3460bbb384e15c0b231/LICENSE/en)
 
 ## HY-MT1.5
 
@@ -80,7 +80,7 @@ UTF-8의 `일본어<TAB>한국어` 형식과 공식 선택 필드를 사용합�
 
 ## TranslatorAPI
 
-Chrome 또는 Edge의 내장 번역 기능입니다. API 키나 MT1.5 모델 파일은 필요하지 않으며, 해당 브라우저가 일본어 → 한국어 언어 쌍을 지원해야 합니다.
+Chrome 또는 Edge의 내장 번역 기능입니다. 브라우저에서 선택한 원문 언어와 한국어의 번역을 지원해야 합니다.
 
 언어 모델을 처음 준비할 때 네트워크 연결과 대기가 필요할 수 있습니다. 자동 시작이 실패해 브라우저와 안내 팝업이 열리면 **모델 시작**을 직접 누르고 번역하는 동안 창을 열어 두세요. 언어 모델의 다운로드·저장은 브라우저에서 관리합니다.
 

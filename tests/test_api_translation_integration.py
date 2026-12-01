@@ -37,7 +37,7 @@ class ApiTranslationIntegrationTests(unittest.TestCase):
                 settings = AppSettings(
                     hytrans_port=7996, overlayer_port=7997,
                     overlayer_bg_color="#123456", overlayer_hide_titlebar=True,
-                    debug_logging=True,
+                    debug_logging=True, source_language="en", ocr_engine="ppocr_v6_medium",
                 )
                 window = SimpleNamespace(settings=settings, _task_runner=mock.Mock())
                 image = object()
@@ -54,14 +54,16 @@ class ApiTranslationIntegrationTests(unittest.TestCase):
                     overlayer_bg_color="#abcdef", overlayer_hide_titlebar=False,
                 )
                 with (
-                    mock.patch.object(mekicopy, "recognize_image", return_value="こんにちは") as recognize,
+                    mock.patch.object(mekicopy, "recognize_image", return_value="Hello") as recognize,
+                    mock.patch.object(mekicopy, "load_settings", return_value=settings),
                     mock.patch.object(mekicopy, "detached_translation_locked", return_value=False),
                     mock.patch.object(mekicopy, "request_translation_and_show") as translate,
                 ):
-                    self.assertEqual(operation(), "こんにちは")
-                recognize.assert_called_once_with(image)
-                self.assertEqual(translate.call_args.args, ("こんにちは",))
+                    self.assertEqual(operation(), "Hello")
+                recognize.assert_called_once_with(image, ocr_engine="ppocr_v6_medium", source_language="en")
+                self.assertEqual(translate.call_args.args, ("Hello",))
                 request = translate.call_args.kwargs
+                self.assertEqual(request["source_language"], "en")
                 self.assertEqual(request["hytrans_url"], "http://127.0.0.1:7996")
                 self.assertEqual(request["overlayer_url"], "http://127.0.0.1:7997")
                 self.assertEqual(request["overlayer_config"]["bg_color"], "#123456")
