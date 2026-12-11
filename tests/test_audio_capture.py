@@ -95,34 +95,34 @@ class VadPresetTests(unittest.TestCase):
                 "cut_pause": 0.096,
             },
             "BALANCED": {
-                "threshold": 0.20,
-                "min_speech_duration": 0.10,
-                "min_silence_duration": 0.40,
-                "max_segment_duration": 13.0,
-                "pre_padding": 0.30,
-                "post_padding": 0.30,
+                "threshold": 0.08,
+                "min_speech_duration": 0.064,
+                "min_silence_duration": 0.448,
+                "max_segment_duration": 12.0,
+                "pre_padding": 0.448,
+                "post_padding": 0.448,
                 "forced_cut_overlap": 1.00,
-                "release_threshold": 0.2975,
-                "weak_speech_threshold": 0.315,
-                "clear_speech_threshold": 0.35,
-                "weak_min_silence_duration": 1.50,
-                "weak_pre_padding": 0.30,
+                "release_threshold": 0.2125,
+                "weak_speech_threshold": 0.225,
+                "clear_speech_threshold": 0.25,
+                "weak_min_silence_duration": 1.856,
+                "weak_pre_padding": 0.448,
                 "cut_lookback": 0.576,
                 "cut_pause": 0.048,
             },
             "LONG": {
-                "threshold": 0.40,
-                "min_speech_duration": 0.20,
-                "min_silence_duration": 0.60,
-                "max_segment_duration": 20.0,
-                "pre_padding": 0.50,
-                "post_padding": 0.50,
+                "threshold": 0.16,
+                "min_speech_duration": 0.128,
+                "min_silence_duration": 0.672,
+                "max_segment_duration": 18.0,
+                "pre_padding": 0.672,
+                "post_padding": 0.672,
                 "forced_cut_overlap": 1.50,
-                "release_threshold": 0.55,
-                "weak_speech_threshold": 0.55,
-                "clear_speech_threshold": 0.55,
-                "weak_min_silence_duration": 1.20,
-                "weak_pre_padding": 0.50,
+                "release_threshold": 0.35,
+                "weak_speech_threshold": 0.35,
+                "clear_speech_threshold": 0.35,
+                "weak_min_silence_duration": 1.856,
+                "weak_pre_padding": 0.672,
                 "cut_lookback": 0.0,
                 "cut_pause": 0.0,
             },
@@ -786,7 +786,7 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
 
     def test_live_vad_waits_for_preset_silence_before_finalizing(self) -> None:
         session = self._session()
-        self._feed_probability_frames(session, [0.9] * 8 + [0.0] * 12)
+        self._feed_probability_frames(session, [0.9] * 8 + [0.0] * 13)
         self.assertTrue(session._stt_queue.empty())
         session._vad.probability.side_effect = [0.0]
         session._accept_vad_window(np.zeros(512, dtype=np.float32))
@@ -794,7 +794,7 @@ class RealtimeTranslationSessionTests(unittest.TestCase):
         segment = session._stt_queue.get_nowait()
         self.assertTrue(session._stt_queue.empty())
         self.assertEqual(segment.start_time, 0)
-        self.assertEqual(segment.end_time, 8896 / 16000)
+        self.assertEqual(segment.end_time, 22 * 512 / 16000)
 
     def test_live_vad_applies_padding_and_forced_cut_overlap(self) -> None:
         session = self._session("FAST")

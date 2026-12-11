@@ -126,7 +126,7 @@ class ProbabilityRealtimeVadTests(unittest.TestCase):
         self.assertTrue(session._stt_queue.empty())
 
     def test_subminimum_noise_expires_before_later_valid_speech(self) -> None:
-        for preset in ("BALANCED", "LONG"):
+        for preset, padding_frames in (("BALANCED", 14), ("LONG", 21)):
             with self.subTest(preset=preset):
                 probabilities = [0.] * 10 + [.9] + [0.] * 100 + [.9] * 10 + [0.] * 24
                 source = np.arange(len(probabilities) * 512, dtype=np.float32)
@@ -135,7 +135,7 @@ class ProbabilityRealtimeVadTests(unittest.TestCase):
                 session.finish_input()
                 actual = self.drain(session)
                 self.assertEqual(len(actual), 1)
-                self.assertGreater(actual[0].start_time, 3.0)
+                self.assertEqual(actual[0].start_time, (111 - padding_frames) * 512 / 16_000)
                 self.assertLessEqual(actual[0].end_time, len(source) / 16_000)
 
 

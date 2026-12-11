@@ -519,6 +519,7 @@ def process_video(
     output_path: str | Path,
     *,
     stt_model: str | None = None,
+    vad_preset: str = "FAST",
     precision: str = "int8",
     source_language: str = DEFAULT_SOURCE_LANGUAGE,
     translate: TranslationCallable | None = None,
@@ -545,10 +546,12 @@ def process_video(
 
     from audio_capture_core import (
         create_recognizer,
+        normalize_preset,
         normalize_stt_model,
     )
 
     started = time.perf_counter()
+    vad_preset = normalize_preset(vad_preset)
     source_language = normalize_source_language(source_language)
     language_label = SOURCE_LANGUAGES[source_language]
     source = Path(input_path).expanduser().resolve()
@@ -615,20 +618,20 @@ def process_video(
             )
             _check_cancel(cancel_event)
             audio = np.memmap(raw_path, mode="r", dtype="<f4")
-            _status(status, 0.20, "FAST VAD로 음성과 타임스탬프를 추적하고 있습니다.")
+            _status(status, 0.20, f"{vad_preset} VAD로 음성과 타임스탬프를 추적하고 있습니다.")
             interval_count, segments = collect_subtitle_segments(
                 audio,
                 models["vad"],
                 num_threads=_thread_count(),
-                preset_name="FAST",
+                preset_name=vad_preset,
                 check_cancel=lambda: _check_cancel(cancel_event),
                 progress=lambda ratio: _status(
-                    status, 0.20 + ratio * 0.15, "FAST VAD로 음성을 분석하고 있습니다."
+                    status, 0.20 + ratio * 0.15, f"{vad_preset} VAD로 음성을 분석하고 있습니다."
                 ),
             )
             _check_cancel(cancel_event)
             if log:
-                log(f"FAST VAD (NyanKat-Tab): 감지 구간 {interval_count}개, 인식 구간 {len(segments)}개")
+                log(f"{vad_preset} VAD (NyanKat-Tab): 감지 구간 {interval_count}개, 인식 구간 {len(segments)}개")
             if not segments:
                 write_srt_atomic([], source_destination)
                 if translate_to_korean:

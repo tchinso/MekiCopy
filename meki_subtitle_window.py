@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from app_identity import apply_qt_icon
-from audio_capture_core import DEFAULT_STT_MODEL, STT_MODELS, normalize_stt_model, supports_stt_language
+from audio_capture_core import DEFAULT_STT_MODEL, STT_MODELS, VAD_PRESETS, normalize_stt_model, supports_stt_language
 from qt_companion import UiWakeup
 from typing import Any, Callable
 from companion_http import urlopen
@@ -174,6 +174,13 @@ class MekiSubtitleWindow(QDialog):
         self.stt_model_label.setBuddy(self.stt_model_combo)
         options_layout.addWidget(self.stt_model_label, 0, 0)
         options_layout.addWidget(self.stt_model_combo, 0, 1)
+        self.vad_preset_combo = QComboBox()
+        self.vad_preset_combo.addItems(list(VAD_PRESETS))
+        self.vad_preset_combo.setCurrentText("FAST")
+        vad_label = QLabel("VAD 프리셋")
+        vad_label.setBuddy(self.vad_preset_combo)
+        options_layout.addWidget(vad_label, 0, 2)
+        options_layout.addWidget(self.vad_preset_combo, 0, 3)
 
         self.translation_model_label = QLabel()
         self.translation_model_label.setWordWrap(True)
@@ -269,7 +276,7 @@ class MekiSubtitleWindow(QDialog):
     def _set_running(self, running: bool) -> None:
         for widget in (
             self.input_entry, self.output_entry, self.browse_input, self.browse_output,
-            self.skip_translation_check, self.stt_model_combo, self.start_button,
+            self.skip_translation_check, self.stt_model_combo, self.vad_preset_combo, self.start_button,
         ):
             widget.setEnabled(not running)
         self.cancel_button.setEnabled(running)
@@ -341,7 +348,7 @@ class MekiSubtitleWindow(QDialog):
             target=self._run_job,
             args=(input_path, output_path, stt_model, "int8",
                   translate_to_korean, wait_for_hytrans_before_stt),
-            kwargs={"source_language": language},
+            kwargs={"source_language": language, "vad_preset": self.vad_preset_combo.currentText()},
             name="MekiSubtitle-Job",
             daemon=False,
         )
@@ -471,6 +478,7 @@ class MekiSubtitleWindow(QDialog):
         wait_for_hytrans_before_stt: bool = False,
         *,
         source_language: str = DEFAULT_SOURCE_LANGUAGE,
+        vad_preset: str = "FAST",
     ) -> None:
         try:
             if translate_to_korean and wait_for_hytrans_before_stt:
@@ -486,6 +494,7 @@ class MekiSubtitleWindow(QDialog):
                 input_path,
                 output_path,
                 stt_model=stt_model,
+                vad_preset=vad_preset,
                 precision=precision,
                 source_language=source_language,
                 translate=translate_cue if translate_to_korean else None,

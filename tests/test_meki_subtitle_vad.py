@@ -91,7 +91,7 @@ class SubtitleVadTests(unittest.TestCase):
                     self.assertEqual(getattr(settings, field), round(preset[key] * SAMPLE_RATE))
 
     def test_subminimum_candidates_expire_with_bounded_history(self):
-        for name, voiced_probability, quiet_frames in (("BALANCED", 0.30, 47), ("LONG", 0.6, 19)):
+        for name, voiced_probability, quiet_frames in (("BALANCED", 0.08, 58), ("LONG", 0.35, 21)):
             with self.subTest(preset=name):
                 tracker = VadBoundaryTracker(settings_for_preset(name))
                 largest_history = 0
@@ -104,12 +104,29 @@ class SubtitleVadTests(unittest.TestCase):
                 self.assertLess(largest_history, 100)
                 self.assertEqual(tracker.finish(tracker.position), [])
 
+    def test_clear_threshold_selects_the_exact_release_frame_for_every_preset(self):
+        for name, minimum_frames, clear, silence_frames in (
+            ("FAST", 1, 0.15, 7),
+            ("BALANCED", 2, 0.25, 14),
+            ("LONG", 4, 0.35, 21),
+        ):
+            for probability, wait in ((clear, silence_frames), (clear - 0.001, 58)):
+                with self.subTest(preset=name, probability=probability):
+                    tracker = VadBoundaryTracker(settings_for_preset(name))
+                    for _ in range(80):
+                        tracker.push(0.0)
+                    for _ in range(minimum_frames):
+                        self.assertEqual(tracker.push(probability), [])
+                    for _ in range(wait - 1):
+                        self.assertEqual(tracker.push(0.0), [])
+                    self.assertEqual(len(tracker.push(0.0)), 1)
+
     def test_long_uses_fixed_limit_without_pause_search_or_padding_merge(self):
-        probabilities = [0.9] * 630 + [0.0] * 19
+        probabilities = [0.9] * 630 + [0.0] * 21
         audio = np.arange(len(probabilities) * FRAME_SIZE, dtype=np.float32)
         segments = segments_from_probabilities(audio, probabilities, preset_name="LONG")
         self.assertEqual(len(segments), 2)
-        self.assertEqual(len(segments[0].audio), 20 * SAMPLE_RATE)
+        self.assertEqual(len(segments[0].audio), 18 * SAMPLE_RATE)
         self.assertEqual(segments[1].previous_overlap, 1.5)
         np.testing.assert_array_equal(segments[1].audio[:24000], segments[0].audio[-24000:])
 

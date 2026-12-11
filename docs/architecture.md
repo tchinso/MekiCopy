@@ -38,7 +38,7 @@ MekiCopy는 PySide6 본체와 별도 프로세스로 실행하는 번역·표시
 
 - 화면: 확정 영역 캡처 → OCR → 클립보드, 또는 HYTrans → MekiOverlayer.
 - 음성: WASAPI loopback → VAD → 선택한 언어 STT → MekiScript 원문 → HYTrans → MekiScript 번역.
-- 영상: FFmpeg 오디오 추출 → FAST VAD → 선택한 언어 STT → HYTrans → SRT. 녹음과 영상은 `meki_subtitle_vad.py`의 NyanKat 방식 경계 추적기와 공용 VAD 모델을 사용합니다.
+- 영상: FFmpeg 오디오 추출 → 선택한 VAD 프리셋(기본 FAST) → 선택한 언어 STT → HYTrans → SRT. 녹음과 영상은 `meki_subtitle_vad.py`의 NyanKat 방식 경계 추적기와 공용 VAD 모델을 사용합니다.
 
 OCR 작업은 겹쳐 실행하지 않습니다. MSS 캡처는 작업 스레드에 맞는 캡처 인스턴스를 사용합니다. Qt 위젯은 GUI 스레드에서 다루며 백그라운드 작업 결과는 큐에 넣은 Qt 시그널로 전달합니다. `QtTaskRunner`는 창당 동시 작업 4개와 대기 작업 8개까지 처리합니다. Windows 이벤트 콜백은 상태를 기록하고 Qt 타이머가 UI 변경을 수행합니다.
 
@@ -70,7 +70,7 @@ OCR 작업은 겹쳐 실행하지 않습니다. MSS 캡처는 작업 스레드�
 
 ## 번역·음성 처리의 경계
 
-hdTrans 0.9.8은 각 호출을 독립적으로 번역합니다. MekiCopy는 최근 원문 최대 8,000자를 메모리에 보관하고 `hdTrans_TranslateContext`로 명시적으로 전달합니다. 문맥 초기화·사전 변경·번역은 같은 네이티브 큐에서 처리하며, 작업 소유자가 바뀌면 문맥을 초기화합니다. 엔진·기본 사전은 검증된 동일 릴리스 조합만 사용합니다.
+hdTrans 0.9.9는 각 호출을 독립적으로 번역합니다. MekiCopy는 최근 원문 최대 8,000자를 메모리에 보관하고 `hdTrans_TranslateContext`로 명시적으로 전달합니다. 문맥 초기화·사전 변경·번역은 같은 네이티브 큐에서 처리하며, 작업 소유자가 바뀌면 문맥을 초기화합니다. 엔진·기본 사전은 검증된 동일 릴리스 조합만 사용합니다.
 
 실시간 음성은 인식과 번역 큐를 분리합니다. 번역 버퍼 상한은 2,048개이며 과부하로 건너뛴 항목을 명시합니다. VAD/STT는 각각 1/2개 native thread를 사용합니다. Parakeet은 16 kHz mono, feature dimension 80, greedy CPU 인식 경로를 사용합니다.
 

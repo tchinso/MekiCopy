@@ -410,6 +410,7 @@ class MekiSubtitlePipelineTests(unittest.TestCase):
                     destination,
                     translate=translate,
                     media_tools=tools,
+                    vad_preset="BALANCED",
                 )
 
             text = destination.read_text(encoding="utf-8-sig")
@@ -417,8 +418,7 @@ class MekiSubtitlePipelineTests(unittest.TestCase):
         self.assertEqual(translated, ["日本語"])
         self.assertEqual(summary.recognized, 1)
         self.assertEqual(summary.translated, 1)
-        self.assertNotIn("vad_preset", collect.call_args.kwargs)
-        self.assertEqual(collect.call_args.kwargs["preset_name"], "FAST")
+        self.assertEqual(collect.call_args.kwargs["preset_name"], "BALANCED")
         self.assertIn("check_cancel", collect.call_args.kwargs)
         self.assertIn("00:00:01,250 --> 00:00:02,500", text)
         self.assertIn("한국어", text)
@@ -462,7 +462,7 @@ class MekiSubtitlePipelineTests(unittest.TestCase):
 
 
 class MekiSubtitleIntegrationTests(unittest.TestCase):
-    def test_window_job_uses_fast_vad_shared_stt_and_existing_hytrans(self) -> None:
+    def test_window_job_uses_selected_vad_shared_stt_and_existing_hytrans(self) -> None:
         shared_root = Path("C:/suite/MekiAudioCapture/models")
         summary = pipeline.SubtitleProcessSummary(
             output_path=Path("C:/suite/output.srt"),
@@ -493,8 +493,9 @@ class MekiSubtitleIntegrationTests(unittest.TestCase):
                 Path("C:/suite/output.srt"),
                 "parakeet",
                 "int8",
+                vad_preset="LONG",
             )
-        self.assertNotIn("vad_preset", process.call_args.kwargs)
+        self.assertEqual(process.call_args.kwargs["vad_preset"], "LONG")
         translate_cue = process.call_args.kwargs["translate"]
         self.assertEqual(translate_cue("最初"), "번역")
         self.assertEqual(translate_cue("次"), "번역")

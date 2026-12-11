@@ -17,9 +17,9 @@ $ErrorActionPreference = "Stop"
 Set-Location -Path $PSScriptRoot
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
-$PipVersion = "26.3"
+$PipVersion = "26.3.1"
 $RequirementsFile = Join-Path $PSScriptRoot "requirements-build.txt"
-$OnnxRuntimeGpuVersion = "1.31.1"
+$OnnxRuntimeGpuVersion = "1.32.0"
 
 function Test-BuildPython {
     param([Parameter(Mandatory = $true)][string]$Candidate)
@@ -690,7 +690,7 @@ if "CUDAExecutionProvider" not in onnxruntime.get_available_providers():
         "onnxruntime-gpu metadata is installed, but CUDAExecutionProvider is missing; "
         "the CPU wheel likely overwrote the GPU runtime"
     )
-# ONNX Runtime 1.31 uses CUDA 13's consolidated package layout. The CUDA
+# ONNX Runtime 1.32 uses CUDA 13's consolidated package layout. The CUDA
 # extras share ``nvidia.cu13`` while cuDNN remains in ``nvidia.cudnn``.
 # Checking the importable namespaces catches a partial extras install before
 # PyInstaller can silently create a CPU-only release.
@@ -730,6 +730,8 @@ if ($PackageFlavor -eq "Full") {
 $prepareModels = @'
 from pathlib import Path
 import shutil
+# Load the bundled Windows C++ runtime before the native OCR extension.
+from PySide6 import QtCore
 import meikiocr.ocr as o
 
 models = [
@@ -872,8 +874,8 @@ if ($PackageFlavor -eq "Full") {
     $hdTransPrepareArgs = @(
         "-m", "hytrans.hdtrans_download", "--prepare-build", (Join-Path $hyTransRoot "hdtrans")
     )
-    $hdTransArchiveCache = Join-Path $PSScriptRoot ".cache\hdtrans\hdTrans-0.9.8-windows.zip"
-    $hdTransSourceCache = Join-Path $PSScriptRoot ".cache\hdtrans\hdTrans-v0.9.8-source.zip"
+    $hdTransArchiveCache = Join-Path $PSScriptRoot ".cache\hdtrans\hdTrans-0.9.9-windows.zip"
+    $hdTransSourceCache = Join-Path $PSScriptRoot ".cache\hdtrans\hdTrans-v0.9.9-source.zip"
     if ($FullHdTransRoot) {
         $hdTransPrepareArgs += @("--from-bundle-root", $FullHdTransRoot)
     }
@@ -933,7 +935,7 @@ Assert-ArtifactPattern `
     -Description "MekiCopy ONNX Runtime Python extension"
 if ($PackageFlavor -eq "Full") {
 $cudaRuntimeArtifacts = @(
-    # ONNX Runtime 1.31 is built for CUDA 13. The CUDA extra wheels preserve
+    # ONNX Runtime 1.32 is built for CUDA 13. The CUDA extra wheels preserve
     # this single package-relative directory in the frozen one-dir bundle.
     @{ Directory = "_internal\nvidia\cu13\bin\x86_64"; Pattern = "cublasLt64_13.dll"; Description = "NVIDIA cuBLASLt runtime" },
     @{ Directory = "_internal\nvidia\cu13\bin\x86_64"; Pattern = "cublas64_13.dll"; Description = "NVIDIA cuBLAS runtime" },

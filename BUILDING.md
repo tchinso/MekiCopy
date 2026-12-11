@@ -22,19 +22,19 @@ Windows 셸에 접근할 수 없는 제한된 빌드 환경에서는 `-SkipTrayS
 
 ## 의존성 기준
 
-2026-11-07 공식 PyPI, npm 및 GitHub 릴리스 기준입니다. Python 패키지는 `requirements-build.txt`의 고정 버전을 사용하며, 빌드 검증도 이 파일을 직접 읽습니다.
+2026-12-12 공식 PyPI, npm 및 GitHub 릴리스 기준입니다. Python 패키지는 `requirements-build.txt`의 고정 버전을 사용하며, 빌드 검증도 이 파일을 직접 읽습니다.
 
 | 구성 요소 | 버전 / 출처 |
 |---|---|
 | OCR | [meikiocr 0.3.5](https://pypi.org/project/meikiocr/) |
-| GUI | [PySide6 Essentials 6.12.0](https://pypi.org/project/PySide6-Essentials/6.12.0/) · Shiboken6 6.12.0 |
-| 네이티브 추론 | ONNX Runtime / GPU 1.31.1, sherpa-onnx 2.0.1 |
+| GUI | [PySide6 Essentials 6.12.1](https://pypi.org/project/PySide6-Essentials/6.12.1/) · Shiboken6 6.12.1 |
+| 네이티브 추론 | ONNX Runtime / GPU 1.32.0, sherpa-onnx 2.0.4 |
 | 웹 추론 | [Transformers.js 4.3.2](https://github.com/huggingface/transformers.js/releases/tag/4.3.2), ONNX Runtime Web 1.31.1 |
-| 이미지 | Pillow 13.0.0, NumPy 2.5.4, OpenCV headless 5.0.0.93 |
-| HTTP | FastAPI 0.162.1, Pydantic 2.14.3, Uvicorn 0.54.0 |
-| 모델 저장소 | huggingface-hub 2.4.0 |
+| 이미지 | Pillow 13.0.0, NumPy 2.5.5, OpenCV headless 5.1.0.95 |
+| HTTP | FastAPI 0.167.0, Pydantic 2.14.4, Uvicorn 0.56.0 |
+| 모델 저장소 | huggingface-hub 2.7.0 |
 | 화면 확대 | [Magpie 0.13.0](https://github.com/Blinue/Magpie/releases/tag/v0.13.0) x64 |
-| 미디어 도구 | [FFmpeg / FFprobe 9.0.2 essentials](https://www.gyan.dev/ffmpeg/builds/) |
+| 미디어 도구 | [FFmpeg / FFprobe 9.1 essentials](https://www.gyan.dev/ffmpeg/builds/) |
 
 GUI 실행 파일에는 Qt 라이브러리와 Windows 플랫폼 플러그인이 함께 들어갑니다. PySide6와 Qt 고지 및 소스 링크는 각 GUI 실행 파일의 `_internal/licenses/Qt`에 있습니다.
 
@@ -52,16 +52,16 @@ Parakeet `ja-35000`, Cohere Transcribe `14-lang-int8-2026-04-01`, Silero VAD는 
 
 | 항목 | 고정 값 |
 |---|---|
-| 공식 엔진 릴리스 | [v0.9.8](https://github.com/sokcuri/hdTrans/releases/tag/v0.9.8) |
-| 소스 커밋 | `a5e3762d6995bd2819428fae1dc7a8026bbe90f8` |
-| 기본 사전 버전 (`dicts.txt`) | `0.9.8+bf1ff56af857` |
-| 공식 Windows ZIP | `hdTrans-0.9.8-windows.zip`, 38,836,405 bytes |
-| ZIP SHA-256 | `68b0d6cb31c9bcc63ccc00c6b68917291a54b1b1ec25691334678d23b0b1c35d` |
-| 기본 사전 SHA-256 | `e4948175721270e01859aeac04f5043f778bb8beb88dce3cb2a0a658fdd9594f` |
-| x64 C API DLL SHA-256 | `b0b627e626199c7058e8cd05f455575fb6a1abf3a55d19ad28d3f28e92b6fc3a` |
-| x86 C API DLL SHA-256 | `0d1f9040b0ff4925fccc74a45f5ffdb4add9317a05a473ee8f31687b1b0267c2` |
+| 공식 엔진 릴리스 | [v0.9.9](https://github.com/sokcuri/hdTrans/releases/tag/v0.9.9) |
+| 소스 커밋 | `4bf1be6f801ff781b9038fd5aa2260adc4b5e350` |
+| 기본 사전 버전 (`dicts.txt`) | `0.9.9+aac1f842238f` |
+| 공식 Windows ZIP | `hdTrans-0.9.9-windows.zip`, 42,423,763 bytes |
+| ZIP SHA-256 | `c72465664a17a6ffa96ad4a980155fea2f5ec4c0806589ab9bfb1bb7b1a0ba48` |
+| 기본 사전 SHA-256 | `d22c60547eb66615a76989fa73464948ba29c37a49f178db2b0dade4bccecefa` |
+| x64 C API DLL SHA-256 | `ad5f2bff5827c3569b52d62708d9dee5dfc5a8f0da9398bcf7b197ec18a73be3` |
+| x86 C API DLL SHA-256 | `1d4ded3220ea6e46c2779412fcdee879c8f913e349a9d78ecfdb2c0773d6f4ab` |
 
-공식 릴리스의 `SHA256SUMS.txt`와 GitHub 릴리스 자산 digest를 기준으로 ZIP 해시를 고정했습니다. 내부 파일도 해당 ZIP에서 추출한 크기·해시로 확인합니다. [공식 API 문서](https://github.com/sokcuri/hdTrans/blob/v0.9.8/docs/api.md), [빌드 문서](https://github.com/sokcuri/hdTrans/blob/v0.9.8/docs/build.md), [도구 호환성](https://github.com/sokcuri/hdTrans/blob/v0.9.8/docs/tool-compatibility.md), [사전 문서](https://github.com/sokcuri/hdTrans/blob/v0.9.8/docs/dictionary-files.md)를 기준으로 연결했습니다.
+공식 릴리스의 `SHA256SUMS.txt`와 GitHub 릴리스 자산 digest를 기준으로 ZIP 해시를 고정했습니다. 내부 파일도 해당 ZIP에서 추출한 크기·해시로 확인합니다. [공식 API 문서](https://github.com/sokcuri/hdTrans/blob/v0.9.9/docs/api.md), [빌드 문서](https://github.com/sokcuri/hdTrans/blob/v0.9.9/docs/build.md), [도구 호환성](https://github.com/sokcuri/hdTrans/blob/v0.9.9/docs/tool-compatibility.md), [사전 문서](https://github.com/sokcuri/hdTrans/blob/v0.9.9/docs/dictionary-files.md)를 기준으로 연결했습니다.
 
 `.hdsnap`은 같은 엔진 데이터(`src/core/`)로 만든 엔진에서만 읽을 수 있습니다. 따라서 DLL과 사전은 이 공식 ZIP의 한 세트만 사용하며 다른 버전과 조합하지 않습니다. Windows 배포 DLL은 CRT를 정적으로 링크하므로 hdTrans용 별도 VC 런타임 DLL은 동봉하지 않습니다. Python/EXE의 비트수에 맞는 C API DLL만 `hdTransEngine.dll`로 배치합니다. 이지트랜스 호환 `J2KEngine.dll`, CLI, GUI, 외부 Ehnd 사전은 포함하지 않습니다.
 
@@ -69,7 +69,7 @@ Full에 포함되는 파일은 다음과 같습니다.
 
 ```text
 HYTrans/hdtrans/active.json
-HYTrans/hdtrans/installations/0.9.8-windows-x64/
+HYTrans/hdtrans/installations/0.9.9-windows-x64/
     hdTransEngine.dll
     hdtrans-data/dicts.hdsnap
     hdtrans-data/dicts.txt
@@ -79,7 +79,7 @@ HYTrans/hdtrans/installations/0.9.8-windows-x64/
     NOTICE
     THIRD-PARTY-NOTICES.txt
     SOURCE.txt
-    hdTrans-v0.9.8-source.zip
+    hdTrans-v0.9.9-source.zip
 ```
 
 Lite는 위 엔진·사전 파일을 포함하지 않으며 최초 hdTrans 준비 시 같은 설치기를 사용합니다. 정상 설치본의 무결성을 확인하면 네트워크에 접속하지 않고 재사용합니다. 임시 폴더에서 다운로드·SHA-256·압축 해제·파일 검증을 마친 후 새 세대를 게시합니다. 프로세스 간 잠금으로 중복 설치를 막고, 취소·실패 시 기존 정상 세대와 사용자 사전을 유지합니다. 업데이트는 새 세대를 준비한 후 HYTrans를 종료·재시작하여 사용합니다. 로드된 DLL은 덮어쓰거나 삭제하지 않습니다. 업데이트 확인은 새 공식 릴리스를 표시하지만, 호환성 검증 전의 최신 버전을 자동 설치하지 않습니다. 지원 고정 버전의 교체는 MekiCopy 업데이트로 제공합니다.
@@ -93,15 +93,15 @@ python -m hytrans.hdtrans_download --prepare-build .cache/hdtrans/full
 .\build_mekicopy.ps1 -PackageFlavor Full -ReuseLiteBuild -SkipDependencyInstall -FullHdTransRoot .cache/hdtrans/full
 ```
 
-`-FullHdTransRoot`는 `active.json`과 `installations`가 들어 있는 루트입니다. 원본 공식 ZIP과 대응 소스 ZIP을 `.cache/hdtrans/hdTrans-0.9.8-windows.zip`, `.cache/hdtrans/hdTrans-v0.9.8-source.zip`에 두어도 빌드가 해시를 검사한 뒤 재사용합니다.
+`-FullHdTransRoot`는 `active.json`과 `installations`가 들어 있는 루트입니다. 원본 공식 ZIP과 대응 소스 ZIP을 `.cache/hdtrans/hdTrans-0.9.9-windows.zip`, `.cache/hdtrans/hdTrans-v0.9.9-source.zip`에 두어도 빌드가 해시를 검사한 뒤 재사용합니다.
 
 ## 소스·라이선스
 
-공식 hdTrans 0.9.8은 [AGPL-3.0-only](https://github.com/sokcuri/hdTrans/blob/v0.9.8/LICENSE)를 동봉합니다. 원문 `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`, 정확한 태그의 대응 소스 ZIP과 소스·빌드 안내를 Lite 최초 설치 및 Full에 함께 보존합니다. 대응 소스는 [공식 v0.9.8 소스](https://github.com/sokcuri/hdTrans/tree/v0.9.8), 빌드 방법은 소스 안의 `docs/build.md`, `CMakePresets.json`을 따릅니다. 포함한 소스 ZIP SHA-256은 `71dd1a9a102ec4afbd36d7841ee1a8103381cafc08763de7026bbe228b5f6c1d`입니다.
+공식 hdTrans 0.9.9는 [AGPL-3.0-only](https://github.com/sokcuri/hdTrans/blob/v0.9.9/LICENSE)를 동봉합니다. 원문 `LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.txt`, 정확한 태그의 대응 소스 ZIP과 소스·빌드 안내를 Lite 최초 설치 및 Full에 함께 보존합니다. 대응 소스는 [공식 v0.9.9 소스](https://github.com/sokcuri/hdTrans/tree/v0.9.9), 빌드 방법은 소스 안의 `docs/build.md`, `CMakePresets.json`을 따릅니다. 포함한 소스 ZIP SHA-256은 `434c6e44379ca4c9b30b564b9c791f6ada0eb74af6fbbb9e47a1713d0a15998c`입니다.
 
 공식 제3자 고지는 PCRE2 10.49(`BSD-3-Clause WITH PCRE2-exception`), SLJIT(BSD 2-clause), libyaml 0.2.5(MIT)의 원문 조건을 포함합니다. 별도 상용 사전이나 Ehnd 자료는 추가하지 않았습니다. 배포 사전의 권리 표시는 위 공식 저장소·릴리스의 고지를 그대로 보존하며 별도의 권리를 부여한다고 주장하지 않습니다.
 
-MekiCopy 저장소의 라이선스는 루트 `LICENSE`(GPL-2.0)를 따릅니다. hdTrans 0.9.8은 별도 구성요소로 AGPL-3.0-only가 적용되며, 그 원문·NOTICE와 제3자 고지 및 정확한 대응 소스를 배포본에 함께 보존합니다. MekiCopy 코드와 포함된 hdTrans 엔진의 라이선스는 서로 다르므로, 배포 시 각 구성요소의 고지를 함께 제공해야 합니다. hdTrans 0.9.8의 AGPL-3.0-only 조건과 결합 배포 범위는 배포 전에 별도로 검토해야 합니다.
+MekiCopy 저장소의 라이선스는 루트 `LICENSE`(GPL-2.0)를 따릅니다. hdTrans 0.9.9는 별도 구성요소로 AGPL-3.0-only가 적용되며, 그 원문·NOTICE와 제3자 고지 및 정확한 대응 소스를 배포본에 함께 보존합니다. MekiCopy 코드와 포함된 hdTrans 엔진의 라이선스는 서로 다르므로, 배포 시 각 구성요소의 고지를 함께 제공해야 합니다. hdTrans 0.9.9의 AGPL-3.0-only 조건과 결합 배포 범위는 배포 전에 별도로 검토해야 합니다.
 
 ## 검증
 

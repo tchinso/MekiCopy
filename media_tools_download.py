@@ -15,16 +15,16 @@ import zipfile
 
 from runtime_paths import exclusive_file_lock, writable_app_subdir
 
-VERSION = "9.0.2"
+VERSION = "9.1"
 ARCHIVE_NAME = f"ffmpeg-{VERSION}-essentials_build.zip"
 ARCHIVE_URL = f"https://github.com/GyanD/codexffmpeg/releases/download/{VERSION}/{ARCHIVE_NAME}"
-ARCHIVE_SIZE = 114768076
-ARCHIVE_SHA256 = "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba"
+ARCHIVE_SIZE = 119467219
+ARCHIVE_SHA256 = "b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd"
 FILES: dict[str, tuple[int, str]] = {
-    "ffmpeg.exe": (105423872, "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec"),
-    "ffprobe.exe": (105221120, "f0d36ecbbdd3bcfac3efa078c96c7271c2e68b3810595552ac3b7f17e9a65c52"),
+    "ffmpeg.exe": (110590976, "ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07"),
+    "ffprobe.exe": (110374912, "df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08"),
     "LICENSE": (35147, "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"),
-    "README.txt": (41577, "0342de6bb39dd421cbec2c00d89ad274b640d75ad3f2cab09ffd647ce2d8f949"),
+    "README.txt": (43002, "693a04eb542211fceb84169b073578311c0fed751d716ff90806e0818c71e780"),
 }
 Progress = Callable[[float, str], None]
 

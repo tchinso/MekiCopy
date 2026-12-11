@@ -141,6 +141,7 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         self.start_hytrans = mock.Mock(return_value=True)
         self.settings = SimpleNamespace(
             audio_stt_precision="int8", audio_stt_model="parakeet",
+            audio_chunk_preset="LONG",
             hytrans_backend="local", hytrans_model_id="mt1.5",
         )
         self.window = MekiSubtitleWindow(
@@ -163,7 +164,20 @@ class SubtitleOptionsUiTests(unittest.TestCase):
                 self.window._start()
             self.assertEqual(thread.call_count, 1)
             thread.return_value.start.assert_called_once_with()
+            self.assertEqual(thread.call_args.kwargs["kwargs"]["vad_preset"],
+                             self.window.vad_preset_combo.currentText())
             return thread.call_args.kwargs["args"]
+
+    def test_video_preset_is_independent_of_recording_settings(self) -> None:
+        combo = self.window.vad_preset_combo
+        self.assertEqual([combo.itemText(i) for i in range(combo.count())], ["FAST", "BALANCED", "LONG"])
+        self.assertEqual(combo.currentText(), "FAST")
+        combo.setCurrentText("BALANCED")
+        self.window.refresh_settings(self.settings)
+        self.assertEqual(combo.currentText(), "BALANCED")
+        self._start(japanese_only=True)
+        self.assertFalse(combo.isEnabled())
+        self.assertEqual(self.settings.audio_chunk_preset, "LONG")
 
     def test_japanese_only_start_skips_hytrans_launch(self) -> None:
         args = self._start(japanese_only=True)

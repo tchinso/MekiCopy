@@ -20,27 +20,27 @@ from typing import Callable, Iterator
 from runtime_paths import exclusive_file_lock, writable_app_subdir
 from .paths import app_root
 
-VERSION = "0.9.8"
+VERSION = "0.9.9"
 TAG = f"v{VERSION}"
-SOURCE_COMMIT = "a5e3762d6995bd2819428fae1dc7a8026bbe90f8"
-DICTIONARY_VERSION = "0.9.8+bf1ff56af857"
+SOURCE_COMMIT = "4bf1be6f801ff781b9038fd5aa2260adc4b5e350"
+DICTIONARY_VERSION = "0.9.9+aac1f842238f"
 DATA_DIR = "hdtrans-data"
 LICENSE_ID = "AGPL-3.0-only"
 RELEASE_URL = f"https://github.com/sokcuri/hdTrans/releases/tag/{TAG}"
 ARCHIVE_URL = f"https://github.com/sokcuri/hdTrans/releases/download/{TAG}/hdTrans-{VERSION}-windows.zip"
-ARCHIVE_SHA256 = "68b0d6cb31c9bcc63ccc00c6b68917291a54b1b1ec25691334678d23b0b1c35d"
-ARCHIVE_SIZE = 38836405
+ARCHIVE_SHA256 = "c72465664a17a6ffa96ad4a980155fea2f5ec4c0806589ab9bfb1bb7b1a0ba48"
+ARCHIVE_SIZE = 42423763
 SOURCE_URL = f"https://codeload.github.com/sokcuri/hdTrans/zip/refs/tags/{TAG}"
-SOURCE_SHA256 = "71dd1a9a102ec4afbd36d7841ee1a8103381cafc08763de7026bbe228b5f6c1d"
-SOURCE_SIZE = 30757495
+SOURCE_SHA256 = "434c6e44379ca4c9b30b564b9c791f6ada0eb74af6fbbb9e47a1713d0a15998c"
+SOURCE_SIZE = 30951848
 MANIFEST_NAME = "install-manifest.json"
 SOURCE_NAME = f"hdTrans-{TAG}-source.zip"
 Progress = Callable[[dict], None]
 
 # Verified against the official release asset digest and SHA256SUMS.txt.
 COMMON_FILES = {
-    'hdtrans-data/dicts.hdsnap': (37075387, 'e4948175721270e01859aeac04f5043f778bb8beb88dce3cb2a0a658fdd9594f'),
-    'hdtrans-data/dicts.txt': (19, '67f1955d2c65d20cf4916d095c19e7f3119374fea176d2b41aa141b15a4e0902'),
+    'hdtrans-data/dicts.hdsnap': (37089149, 'd22c60547eb66615a76989fa73464948ba29c37a49f178db2b0dade4bccecefa'),
+    'hdtrans-data/dicts.txt': (19, '783e2aa6a3cb280cceb2cbd52144406185ce880c67a33ab0bd378030fddce621'),
     'LICENSE': (34523, '0d96a4ff68ad6d4b6f1f30f713b18d5184912ba8dd389f86aa7710db079abcb0'),
     'NOTICE': (375, '4825433c16f86e366900d62ea4463cd63478accbced52310086fcf318751566a'),
     'THIRD-PARTY-NOTICES.txt': (15823, '89b623e11a33711d0ccc65e9a368e6bdd286629ae9140b988937a74f773dbcf4'),
@@ -50,8 +50,8 @@ COMMON_FILES = {
     SOURCE_NAME: (SOURCE_SIZE, SOURCE_SHA256),
 }
 DLL_FILES = {
-    'x64': ('hdTransEngine.dll', 9474048, 'b0b627e626199c7058e8cd05f455575fb6a1abf3a55d19ad28d3f28e92b6fc3a'),
-    'x86': ('hdTransEngine_x86.dll', 7856128, '0d1f9040b0ff4925fccc74a45f5ffdb4add9317a05a473ee8f31687b1b0267c2'),
+    'x64': ('hdTransEngine.dll', 11303936, 'ad5f2bff5827c3569b52d62708d9dee5dfc5a8f0da9398bcf7b197ec18a73be3'),
+    'x86': ('hdTransEngine_x86.dll', 9664512, '1d4ded3220ea6e46c2779412fcdee879c8f913e349a9d78ecfdb2c0773d6f4ab'),
 }
 _verified: dict[tuple[str, tuple], bool] = {}
 _verify_lock = threading.RLock()
