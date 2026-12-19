@@ -1,5 +1,50 @@
 # MekiCopy 검증
 
+## 2026-12-20 화면 전체 실시간 번역(Beta) — 위치별 다중 표시
+
+### 구현 요약
+- 메뉴에 **화면 전체를 실시간으로 번역(Beta)**을 추가하고 기존 수동 `screen`과 분리된 전용 페이지를 만들었다. 인식 대상(모니터/창), 미리보기, 번역 엔진·표시기 실행, 연결 확인, 시작·중지·취소를 이 화면에서 한다.
+- MeikiOCR·PP-OCRv6 small·medium의 OCR 결과를 문자열로 합치기 전에 줄별 물리픽셀 사각형을 보존한다. 같은 문단의 줄만 묶고, 원문별로 `resetContext=True`·`screen-auto:<세션 UUID>:<블록 ID>`로 독립 번역한다. 같은 문구가 여러 위치에 있으면 요청 하나로 두 위치에 표시한다.
+- 새 `MekiOverlayer2`는 모니터별 투명 캔버스에 여러 번역문을 동시에 표시한다. 가변 글꼴 크기·자동 줄바꿈·주변 빈 공간 확장·말줄임, 클릭 통과, 포커스 비탈취를 지원한다.
+- 캡처 제외: 32×32 고대비 검사 패턴을 그린 뒤 before/during/after 캡처를 실제로 비교한다. 통과한 경우에만 표시 중 캡처(EXCLUDED)를 허용하고, 꺼져 있거나 불확실하면 hide ACK → 캡처 → resume ACK를 사용한다. 검사 캡처는 실제 QtTaskRunner 작업 키 `screen-auto-verify-capture`로 실행한다.
+- preflight는 HYTrans `/health` 1회와 `/ready` 1회로 앱·backend·model·sourceLanguage·dtype을 검증하고, MekiOverlayer2 configure ACK·별도 ping ACK까지 generation/seq 일치를 확인한 뒤에만 시작한다. 준비·미리보기 작업은 operation ID와 취소 Event로 stale 콜백을 무시한다.
+- 번역 캐시는 위치·블록 ID를 뺀 (backend, model, api fingerprint, 원문 언어, 대상 언어, 정규화 원문) 키의 512개 LRU다. 실패는 1·2·4초 backoff하고 3회 뒤 HYTrans 준비 상태를 비동기 확인한다.
+
+### 단위·UI 검증
+- `python -m unittest discover -s tests`: **641개 통과, 4개 skipped**. 신규·보강: `test_screen_workflow` 30, `test_screen_capture` 16, `test_screen_realtime` 16, `test_screen_regions` 14, `test_screen_ocr` 19, `test_screen_probe` 7, `test_screen_preview` 5, `test_screen_realtime_probe` 4 등.
+- `mekicopy.py --self-test-ui`: 종료 코드 0. 새 메뉴 순서, 전용 Beta 페이지, Windows OCR 차단 문구, 버튼 상태를 확인.
+- `meki_overlayer2.py --self-test`: 합성 프레임 적용·교체·제거·종료 OK.
+
+### 실제 화면 통합 probe (1920×1080, 125%, 단일 모니터, 실제 OCR·QtTaskRunner·ScreenCaptureCoordinator·MekiOverlayer2, fake 번역기)
+- `tests/probe_screen_realtime.py --engine all --scenario all --translator fake`: 세 엔진 모두 PASS.
+  - ① 초기 화면에서 OCR 5줄→4블록, 4개 번역 동시 표시 ② 정지 화면 2회 OCR 주기 동안 추가 번역 요청 0 ③ 대사 변경: 새 대사 1회만 요청·이전 대사 제거 ④ 선택지 하나 제거: 3블록 유지 ⑤ 같은 문구 다른 위치 추가: 대역 1회 요청으로 두 위치 표시 ⑥ 창 이동(150×50 물리px): 블록 ID·번역 유지, 좌표만 이동 ⑦ 최소화: 표시 제거·일시정지, 복원: 재검증 후 복귀 ⑧ 실제 ScreenPreviewDialog에서 'はい' 제외: 3블록·재번역 0 ⑨ 빈 화면: clear ACK·모든 표시 제거 ⑩ 지연 번역 중 중지: 늦은 결과로 표시가 되살아나지 않음.
+  - 캡처 제외 ON은 자동 검증으로 `EXCLUDED`, verify 캡처 3회 실행, 복원 뒤 `EXCLUDED` 재검증. OFF는 `HIDE_BEFORE_CAPTURE`이고 hide ACK·resume ACK 각 1회를 실제로 확인.
+  - ppocr_v6_small은 선택지 제거 중 메뉴 OCR 문자열 공백이 달라져 1회 추가 번역이 있었다. OCR 원문의 한 글자 차이도 새 텍스트로 처리한다는 계약 때문에 정상 동작이며, probe는 이를 jitter로 기록하고 수용했다.
+  - 대표 엔진 meikiocr OFF 경로에서 hide 요청→성공 ACK p50 10.5ms, resume 요청→성공 ACK p50 21.2ms(표본 1).
+- **실제 HYTrans 검증은 하지 못했다.** 실행 중인 HYTrans(6996 포트)가 없었고, 이번 검사에서는 결정적 fake 한국어 번역기를 사용했다. `--translator hytrans` 경로는 아직 구현하지 않았다.
+
+### 30초 성능 측정 (워밍업 후, `--benchmark --seconds 30`, 같은 화면·장치)
+| OCR | 정적 OCR p50/p95 | 변화 OCR p50/p95 | 표시 ack p50/p95 | 변경→표시 p50/p95 | 삭제→제거 p50/p95 |
+|---|---:|---:|---:|---:|---:|
+| MeikiOCR | 6.4 / 7.7 ms | 282.6 / 303.9 ms | 21.6 / 32.4 ms | 835.6 / 866.9 ms | 722.0 / 736.9 ms |
+| PP-OCRv6 small | 6.5 / 8.1 ms | 731.8 / 769.6 ms | 21.6 / 32.3 ms | 1303.4 / 1322.9 ms | 1152.2 / 1169.2 ms |
+| PP-OCRv6 medium | 6.8 / 7.8 ms | 2353.7 / 2490.3 ms | 21.8 / 33.0 ms | 2924.6 / 3132.1 ms | 2469.6 / 2548.9 ms |
+
+- 정적 구간은 동일 프레임 OCR 캐시로 OCR가 빨랐고(56회 표본), 세 엔진 모두 정적 번역 요청은 최초 4회 이후 늘지 않았다. 변화 구간 동적 번역 호출은 6회, 캡처 p50은 약 35~36 ms였다. fake 번역 시간은 1ms 미만으로 반올림되어 p50/p95 0.0s로 표시됐다.
+- 최대 동시 작업 수는 이 벤치마크 코드에서 별도로 집계하지 못했다(보고서 값 0은 미계측을 뜻함).
+
+### 최종 빌드 (소스 수정 반영)
+- 격리 출력 루트: `C:\Users\chuum\Documents\GitHub\MekiCopy\.release-staging\final-6759e577d44f413f90252262e8da744e`
+- Lite: exit 0, smokeTested=true, ZIP 509,370,049 bytes, SHA-256 `e52e91c532351b4a546f051e24cf386dcd16a8c0dc1a93c32a162519a547f226` (체크섬 파일과 일치), ZIP 항목 1277, MekiOverlayer2.exe 포함.
+- Full: exit 0, smokeTested=true, ZIP 6,013,901,880 bytes, SHA-256 `e7f1c9d2f8ced854d3a5b2eda7821151d25cb766c98df8e5fe7a35df5f5bb469` (체크섬 파일과 일치), ZIP 항목 1555, MekiOverlayer2.exe 포함.
+- 두 manifest의 sourceFingerprint: `d896e58e06c9bb5455dbf97e088d093d83f284c866a8390aef5b26a86889aaf1`. Full은 이번 Lite를 `-ReuseLiteBuild`로 재사용했고 verify-parity 통과.
+- 이전 릴리스 산출물과 `.release-staging\verified-63b9ba556e1640048f286caf2d214e5f`는 변경하지 않았다. `build_mekicopy.ps1`에 격리 출력 `-ReleaseOutputRoot` 옵션을 추가해 사용했다.
+
+### 미검증 범위
+- 실제 HYTrans 번역 요청 경로(위 사유), 실제 유료 API, 다중 모니터·혼합 DPI, 실제 해상도 변경, 실제 사용자 게임 창에서의 장시간 안정성.
+- 위 10개 시나리오는 합성된 실제 창과 실제 OCR/표시기/캡처를 사용했지만 번역 결과는 fake(비어 있지 않은 결정적 한국어 문자열)이다.
+
+
 ## 2026-12-12 VAD 프리셋과 의존성 업데이트
 
 - Python 3.13.18에서 회귀 테스트 486개와 Node.js 브라우저 워커 테스트 23개가 모두 통과했다. 실제 hdTrans 0.9.9 DLL로 번역, 문맥 초기화, 사용자 사전, Qt 오버레이 표시를 검증했다.

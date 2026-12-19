@@ -39,10 +39,13 @@ from source_languages import (
     SOURCE_LANGUAGES,
     supports_ocr_language,
 )
+from mekicopy_screen_regions import OcrLine, PixelRect, rect_from_ltrb, rect_from_quad
 
 _OCR_ENGINE = None
 _PADDLE_OCR_ENGINE: tuple[str, object] | None = None
 _LAST_RECOGNITION: tuple[object, str, tuple[int, int], bytes, str] | None = None
+_LAST_LINE_RECOGNITION: tuple[object, str, str, tuple[int, int], bytes, tuple[OcrLine, ...]] | None = None
+_SCREEN_OCR_ENGINES = ("meikiocr", "ppocr_v6_small", "ppocr_v6_medium")
 _ORT_PRELOAD_READY = False
 _ORT_GPU_RUNTIME_AVAILABLE = False
 _OCR_PROGRESS: deque[tuple[str, Callable[[], bool] | None]] = deque(maxlen=1)
@@ -66,6 +69,84 @@ OCR_MODEL_MANIFEST = {
 
 def postprocess_text(text: str) -> str:
     return " ".join(text.split())
+
+
+def _meikiocr_lines(results, image_size: tuple[int, int]) -> tuple[OcrLine, ...]:
+    """Convert MeikiOCR character boxes to one location-preserving line each."""
+    if results is None:
+        raise OcrError("MeikiOCR returned no result collection.")
+    lines: list[OcrLine] = []
+    text_candidates = 0
+    unusable = 0
+    for order, item in enumerate(results):
+        if not isinstance(item, dict):
+            raise OcrError("MeikiOCR returned a malformed result item.")
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            raise OcrError("MeikiOCR result is missing its text.")
+        text = postprocess_text(raw_text)
+        if not text:
+            continue
+        text_candidates += 1
+        boxes: list[PixelRect] = []
+        valid_coordinate_fields = 0
+        chars = item.get("chars")
+        if isinstance(chars, (list, tuple)):
+            for character in chars:
+                if not isinstance(character, dict):
+                    continue
+                bbox = character.get("bbox")
+                if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                    continue
+                try:
+                    rect = rect_from_ltrb(*bbox, image_size=image_size)
+                except (TypeError, ValueError):
+                    continue
+                valid_coordinate_fields += 1
+                if rect is not None:
+                    boxes.append(rect)
+        if boxes:
+            union = boxes[0]
+            for rect in boxes[1:]:
+                union = union.union(rect)
+            lines.append(
+                OcrLine(
+                    text=text,
+                    rect=union,
+                    order=order,
+                    is_vertical=bool(item.get("is_vertical", False)),
+                )
+            )
+        elif valid_coordinate_fields == 0:
+            unusable += 1
+    if text_candidates and not lines and unusable == text_candidates:
+        raise OcrError("MeikiOCR returned text without usable character coordinates.")
+    return tuple(lines)
+
+
+def _ppocr_lines(results, image_size: tuple[int, int]) -> tuple[OcrLine, ...]:
+    """Convert PP-OCR boxes to lines using the outward-rounded quad bounds."""
+    lines: list[OcrLine] = []
+    for order, item in enumerate(results):
+        if not isinstance(item, dict):
+            raise OcrError("PP-OCR returned a malformed result item.")
+        raw_text = item.get("text")
+        if not isinstance(raw_text, str):
+            raise OcrError("PP-OCR result is missing its text.")
+        text = postprocess_text(raw_text)
+        if not text:
+            continue
+        if "quad" not in item:
+            raise OcrError("PP-OCR result is missing its detected box.")
+        try:
+            rect = rect_from_quad(item["quad"], image_size=image_size)
+        except (TypeError, ValueError) as exc:
+            raise OcrError("PP-OCR returned an invalid detected box.") from exc
+        if rect is None:
+            continue
+        is_vertical = rect.height > rect.width * 1.5
+        lines.append(OcrLine(text=text, rect=rect, order=order, is_vertical=is_vertical))
+    return tuple(lines)
 
 
 def _log_runtime_error(stage: str, exc: Exception) -> None:
@@ -440,6 +521,77 @@ def recognize_image(
     except Exception as exc:
         _log_runtime_error("recognize_image", exc)
         raise OcrError(str(exc) or type(exc).__name__) from exc
+
+
+def recognize_image_lines(
+    image: Image.Image,
+    *,
+    ocr_engine: str,
+    source_language: str,
+    is_cancelled: Callable[[], bool] | None = None,
+) -> tuple[OcrLine, ...]:
+    """Recognize a capture into separate, location-preserving OCR lines.
+
+    Windows OCR is deliberately unsupported in this path. The existing
+    ``recognize_image`` string contract is left untouched.
+    """
+    global _LAST_LINE_RECOGNITION
+    try:
+        _check_ocr_cancelled(is_cancelled)
+        if ocr_engine == "windows":
+            raise OcrError(
+                "Windows OCR은 화면 전체 번역에서 사용할 수 없습니다. "
+                "MeikiOCR 또는 PP-OCRv6를 선택해 주세요."
+            )
+        if ocr_engine not in _SCREEN_OCR_ENGINES:
+            raise OcrError(f"화면 전체 번역에서 지원하지 않는 OCR 엔진입니다: {ocr_engine}")
+        if not supports_ocr_language(ocr_engine, source_language):
+            engine_label = OCR_ENGINES.get(ocr_engine, ocr_engine)
+            language_label = SOURCE_LANGUAGES.get(source_language, source_language)
+            raise OcrError(f"{engine_label}에서 {language_label} OCR을 사용할 수 없습니다.")
+        _prepare_native_runtime_paths()
+        import numpy as np
+
+        if not image.width or not image.height:
+            raise OcrError("captured image is empty")
+        with _ocr_lock(_OCR_RUN_LOCK, is_cancelled):
+            if ocr_engine == DEFAULT_OCR_ENGINE:
+                engine = _get_ocr_engine(is_cancelled)
+            else:
+                engine = _get_ppocr_engine(ocr_engine, is_cancelled)
+            _check_ocr_cancelled(is_cancelled)
+            rgb = image if image.mode == "RGB" else image.convert("RGB")
+            pixels = rgb.tobytes("raw", "BGR")
+            digest = hashlib.sha256(pixels).digest()
+            cache_key = (engine, ocr_engine, source_language, image.size, digest)
+            previous = _LAST_LINE_RECOGNITION
+            if (
+                previous
+                and previous[0] is engine
+                and previous[1:5] == cache_key[1:]
+            ):
+                return previous[5]
+            image_data = np.frombuffer(pixels, dtype=np.uint8).reshape(
+                image.height, image.width, 3
+            )
+            if ocr_engine == DEFAULT_OCR_ENGINE:
+                results = engine.run_ocr(image_data)
+                lines = _meikiocr_lines(results, image.size)
+            else:
+                def check_cancel() -> None:
+                    _check_ocr_cancelled(is_cancelled)
+
+                results = engine.run_ocr_with_boxes(image_data, check_cancel=check_cancel)
+                lines = _ppocr_lines(results, image.size)
+            _check_ocr_cancelled(is_cancelled)
+            _LAST_LINE_RECOGNITION = (*cache_key, lines)
+            return lines
+    except OcrError:
+        raise
+    except Exception as exc:
+        _log_runtime_error("recognize_image_lines", exc)
+        raise OcrError(str(exc) or type(exc).__name__) from exc
+
 
 def run_meikiocr(image_path: str) -> str:
     try:

@@ -21,6 +21,7 @@ _TARGETS = {
     "hytrans": ("HYTrans", "hytrans_main"),
     "mekiaudiocapture": ("MekiAudioCapture", "meki_audio_capture"),
     "mekioverlayer": ("MekiOverlayer", "meki_overlayer"),
+    "mekioverlayer2": ("MekiOverlayer2", "meki_overlayer2"),
     "mekiscript": ("MekiScript", "meki_script"),
 }
 

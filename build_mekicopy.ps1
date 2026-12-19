@@ -10,6 +10,7 @@ param(
     [string]$FullMagpieRoot = "",
     [string]$FullHdTransRoot = "",
     [string]$FfmpegRoot = "",
+    [string]$ReleaseOutputRoot = "",
     [switch]$ReuseLiteBuild
 )
 
@@ -612,7 +613,16 @@ Assert-RuntimeAssetManifest `
     -AssetsRoot (Join-Path $PSScriptRoot "assets") `
     -Description "Source HYTrans"
 
-$liteBuildRoot = Join-Path $PSScriptRoot "MekiCopy-Lite"
+$isolatedReleaseRoot = ""
+if ($ReleaseOutputRoot) {
+    $isolatedReleaseRoot = [System.IO.Path]::GetFullPath($ReleaseOutputRoot)
+    New-Item -ItemType Directory -Path $isolatedReleaseRoot -Force | Out-Null
+    $existingFlavorRoot = Join-Path $isolatedReleaseRoot "MekiCopy-$PackageFlavor"
+    if (Test-Path -LiteralPath $existingFlavorRoot) {
+        throw "ReleaseOutputRoot already contains this flavor: $existingFlavorRoot"
+    }
+}
+$liteBuildRoot = if ($isolatedReleaseRoot) { Join-Path $isolatedReleaseRoot "MekiCopy-Lite" } else { Join-Path $PSScriptRoot "MekiCopy-Lite" }
 if ($ReuseLiteBuild) {
     if ($PackageFlavor -ne "Full") {
         throw "-ReuseLiteBuild is available only for -PackageFlavor Full."
@@ -820,7 +830,7 @@ foreach ($subtitleTool in @("ffmpeg.exe", "ffprobe.exe")) {
 }
 }
 
-if (-not $ReuseLiteBuild) {
+if (-not $ReuseLiteBuild -and -not $isolatedReleaseRoot) {
     Remove-WorkspaceDirectory "build"
 }
 $releaseName = "MekiCopy-$PackageFlavor"
@@ -858,6 +868,7 @@ $mekiCopyExe = Join-Path $distRoot "MekiCopy\MekiCopy.exe"
 $hyTransExe = Join-Path $distRoot "HYTrans\HYTrans.exe"
 $overlayerExe = Join-Path $distRoot "MekiDisplay\MekiOverlayer.exe"
 $scriptExe = Join-Path $distRoot "MekiDisplay\MekiScript.exe"
+$overlayer2Exe = Join-Path $distRoot "MekiDisplay\MekiOverlayer2.exe"
 $audioCaptureExe = Join-Path $distRoot "MekiAudioCapture\MekiAudioCapture.exe"
 $mekiCopyRoot = Split-Path -Parent $mekiCopyExe
 $hyTransRoot = Split-Path -Parent $hyTransExe
@@ -898,7 +909,7 @@ if ($PackageFlavor -eq "Full") {
     }
     Invoke-CheckedPython @(".\mekicopy_ppocr.py", "--verify", (Join-Path $mekiCopyRoot "_internal\runtime_models"))
 }
-$expectedExecutables = @($mekiCopyExe, $hyTransExe, $overlayerExe, $scriptExe, $audioCaptureExe)
+$expectedExecutables = @($mekiCopyExe, $hyTransExe, $overlayerExe, $scriptExe, $overlayer2Exe, $audioCaptureExe)
 foreach ($exe in $expectedExecutables) {
     if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) {
         throw "Expected executable was not created: $exe"
@@ -1260,6 +1271,7 @@ if (-not $SkipSmokeTests) {
             @("--port", "$audioPort", "--self-test-server") `
             $audioPort
     }
+    Invoke-ExeSmokeTest $overlayer2Exe @("--self-test")
     if ($PackageFlavor -eq "Full") {
         Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-ocr", "ppocr_v6_medium")
         Invoke-ExeSmokeTest $mekiCopyExe @("--self-test-ocr", "ppocr_v6_small")
@@ -1340,8 +1352,9 @@ if (-not $SkipSmokeTests) {
 }
 Invoke-CheckedPython $manifestArguments
 
-$releaseRoot = Join-Path $PSScriptRoot $releaseName
-$releaseArchivePath = Join-Path $PSScriptRoot "$releaseName-one-dir.zip"
+$releaseBase = if ($isolatedReleaseRoot) { $isolatedReleaseRoot } else { $PSScriptRoot }
+$releaseRoot = Join-Path $releaseBase $releaseName
+$releaseArchivePath = Join-Path $releaseBase "$releaseName-one-dir.zip"
 $releaseChecksumPath = "$releaseArchivePath.sha256"
 $stagedArchivePath = Join-Path $stagingRoot "$releaseName-one-dir.zip"
 $stagedChecksumPath = "$stagedArchivePath.sha256"
@@ -1385,6 +1398,7 @@ $launcherPath = Join-Path $releaseRoot "Start-MekiCopy.bat"
 $mekiCopyExe = Join-Path $releaseRoot "MekiCopy\MekiCopy.exe"
 $hyTransExe = Join-Path $releaseRoot "HYTrans\HYTrans.exe"
 $overlayerExe = Join-Path $releaseRoot "MekiDisplay\MekiOverlayer.exe"
+$overlayer2Exe = Join-Path $releaseRoot "MekiDisplay\MekiOverlayer2.exe"
 $scriptExe = Join-Path $releaseRoot "MekiDisplay\MekiScript.exe"
 $audioCaptureExe = Join-Path $releaseRoot "MekiAudioCapture\MekiAudioCapture.exe"
 
@@ -1394,6 +1408,7 @@ Write-Host $launcherPath
 Write-Host $mekiCopyExe
 Write-Host $hyTransExe
 Write-Host $overlayerExe
+Write-Host $overlayer2Exe
 Write-Host $scriptExe
 Write-Host $audioCaptureExe
 Write-Host $releaseArchivePath

@@ -12,6 +12,7 @@ from typing import Callable
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QTimer, Qt
 from PySide6.QtWidgets import (
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -22,6 +23,9 @@ from PySide6.QtWidgets import (
 )
 
 from PIL import Image
+from source_languages import supports_ocr_language
+from mekicopy_screen_workflow import ScreenWorkflowController, WINDOWS_OCR_MESSAGE
+from mekicopy_screen_realtime import SCREEN_OCR_ENGINES
 from mekicopy_capture import (
     MIN_SIZE_PX,
     MonitorInfo,
@@ -712,6 +716,16 @@ class MainWindow(TimerHost, QWidget):
             on_error=self._on_realtime_error,
             on_state=self._on_realtime_state_changed,
         )
+        self._screen_workflow = ScreenWorkflowController(
+            self, task_runner=self._task_runner, capture_manager=get_capture_manager(),
+            settings_provider=lambda: self.settings,
+            api_fingerprint_provider=lambda: self._hytrans_config_fingerprint,
+            api_model_provider=lambda: self._translation_status_api_model,
+            stop_manual_realtime=self._stop_manual_realtime_for_screen_auto,
+        )
+        self._screen_workflow.stateChanged.connect(self._on_screen_workflow_state_changed)
+        self._screen_workflow.targetsChanged.connect(self._on_screen_workflow_targets_changed)
+        self._screen_workflow.messageChanged.connect(self._on_screen_workflow_message)
         self.apply_settings(self.settings, persist=False)
         self._companion_watchdog.start()
         self._schedule_companion_watchdog_poll()
@@ -756,6 +770,7 @@ class MainWindow(TimerHost, QWidget):
         self.workflow_buttons: dict[str, RoundedButton] = {}
         for mode, label in (
             ("screen", "화면에 나오는 텍스트 번역"),
+            ("screen_auto", "화면 전체를 실시간으로 번역(Beta)"),
             ("audio", "스피커에서 나오는 음성 번역"),
             ("subtitle", "영상 파일의 한국어 자막 생성"),
         ):
@@ -802,7 +817,7 @@ class MainWindow(TimerHost, QWidget):
         self._tab_scroll_areas: dict[str, QScrollArea] = {}
 
         for name in (
-            "영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성", "설정",
+            "영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성", "화면 전체 번역", "설정",
         ):
             button = RoundedButton(self.tab_bar, text=name, anchor="w", height=34, radius=12)
             if name == "설정":
@@ -832,6 +847,7 @@ class MainWindow(TimerHost, QWidget):
         self._build_capture_tab(self.tab_frames["캡쳐 설정"])
         self._build_audio_tab(self.tab_frames["소리 번역"])
         self._build_subtitle_tab(self.tab_frames["영상 자막 생성"])
+        self._build_screen_auto_tab(self.tab_frames["화면 전체 번역"])
         self._build_tools_tab(self.tab_frames["도구"])
         self._build_action_tab(self.tab_frames["행동"])
         self._add_tab_button(self.tab_frames["설정"], "설정 열기", self._on_open_settings)
@@ -840,6 +856,9 @@ class MainWindow(TimerHost, QWidget):
         self._update_status()
 
     def _show_workflow_picker(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.leave()
         self._workflow_mode = None
         self._realtime_requested = False
         self._sync_realtime_ocr()
@@ -851,10 +870,16 @@ class MainWindow(TimerHost, QWidget):
     def _select_workflow(self, mode: str) -> None:
         choices = {
             "screen": ("화면 번역", ("영역 설정", "캡쳐 설정", "도구", "행동", "설정")),
+            "screen_auto": ("화면 전체 번역(Beta)", ("화면 전체 번역",)),
             "audio": ("소리 번역", ("소리 번역",)),
             "subtitle": ("영상 자막 생성", ("영상 자막 생성",)),
         }
         title, tabs = choices[mode]
+        previous_mode = self._workflow_mode
+        if previous_mode == "screen_auto" and mode != "screen_auto":
+            workflow = getattr(self, "_screen_workflow", None)
+            if workflow is not None:
+                workflow.leave()
         if self._workflow_mode != mode:
             self._realtime_requested = False
         self._workflow_mode = mode
@@ -867,6 +892,12 @@ class MainWindow(TimerHost, QWidget):
         self.tab_bar.setVisible(mode == "screen")
         self.workflow_pages.setCurrentWidget(self.workflow_body)
         self._select_tab(tabs[0])
+        if mode == "screen_auto":
+            workflow = getattr(self, "_screen_workflow", None)
+            if workflow is not None:
+                workflow.refresh_targets()
+            self._refresh_screen_auto_ui()
+            self._schedule_translation_status_poll(immediately=True)
 
     @staticmethod
     def _add_tab_label(frame: QFrame, text: str = "", *, role: str = "") -> QLabel:
@@ -921,6 +952,149 @@ class MainWindow(TimerHost, QWidget):
         self._add_tab_button(frame, "연결 상태 확인", self._on_test_audio_connection)
         self._add_tab_button(frame, "설정", self._on_open_settings)
 
+    def _build_screen_auto_tab(self, frame: QFrame) -> None:
+        self.screen_auto_target_combo = QComboBox(frame)
+        self.screen_auto_target_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.screen_auto_target_combo.setMinimumContentsLength(24)
+        self.screen_auto_target_combo.currentIndexChanged.connect(
+            self._on_screen_auto_target_changed
+        )
+        frame.layout().addWidget(self.screen_auto_target_combo)
+        self.screen_auto_refresh_button = self._add_tab_button(
+            frame, "대상 새로고침", self._on_screen_auto_refresh_targets
+        )
+        self.screen_auto_preview_button = self._add_tab_button(
+            frame, "탐지 영역 미리보기", self._on_screen_auto_preview
+        )
+        self._build_translation_status_label(frame)
+        self.screen_auto_hytrans_button = self._add_tab_button(
+            frame, "번역 엔진 실행", self._on_start_hytrans, variant="primary",
+        )
+        self.screen_auto_overlay_button = self._add_tab_button(
+            frame, "번역 결과 표시기 실행", self._on_screen_auto_launch_overlay
+        )
+        self.screen_auto_check_button = self._add_tab_button(
+            frame, "모든 도구 연결 상태 확인", self._on_screen_auto_check_connections
+        )
+        self.screen_auto_start_button = self._add_tab_button(
+            frame, "실시간 번역 시작", self._on_screen_auto_toggle, variant="primary",
+        )
+        self.screen_auto_status_label = self._add_tab_label(frame, role="accent")
+        self.screen_auto_status_label.setContentsMargins(4, 2, 4, 4)
+
+    def _on_screen_auto_refresh_targets(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.refresh_targets()
+
+    def _on_screen_auto_target_changed(self, index: int) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is None or index < 0:
+            return
+        key = self.screen_auto_target_combo.itemData(index)
+        target = next((item for item in workflow.targets if item.key == key), None)
+        if target is not None:
+            workflow.select_target(target)
+
+    def _on_screen_auto_preview(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.preview()
+
+    def _on_screen_auto_launch_overlay(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.launch_overlay()
+
+    def _on_screen_auto_check_connections(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.check_connections()
+
+    def _on_screen_auto_toggle(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is None:
+            return
+        if workflow.is_running or workflow.is_busy:
+            workflow.stop()
+        else:
+            workflow.start()
+        self._refresh_screen_auto_ui()
+
+    def _stop_manual_realtime_for_screen_auto(self) -> str | None:
+        realtime = getattr(self, "_realtime_ocr", None)
+        if realtime is not None and realtime.active:
+            self._realtime_requested = False
+            self._sync_realtime_ocr()
+        if realtime is not None and realtime.active:
+            return "기존 화면 번역 실시간 OCR을 먼저 중지해 주세요."
+        return None
+
+    def _refresh_screen_auto_ui(self) -> None:
+        workflow = getattr(self, "_screen_workflow", None)
+        combo = getattr(self, "screen_auto_target_combo", None)
+        if workflow is None or combo is None:
+            return
+        targets = workflow.targets
+        keys = [target.key for target in targets]
+        desired = [(target.key, target.label) for target in targets]
+        existing = [
+            (combo.itemData(index), combo.itemText(index)) for index in range(combo.count())
+        ]
+        if existing != desired:
+            combo.blockSignals(True)
+            combo.clear()
+            for target in targets:
+                combo.addItem(target.label, target.key)
+            combo.blockSignals(False)
+        selected = workflow.selected_target
+        combo.blockSignals(True)
+        if selected is not None and selected.key in keys:
+            combo.setCurrentIndex(keys.index(selected.key))
+        else:
+            combo.setCurrentIndex(-1)
+        combo.blockSignals(False)
+        running = workflow.is_running
+        preparing = workflow.is_preparing
+        previewing = workflow.is_previewing
+        busy = workflow.is_busy
+        windows_ocr = self.settings.ocr_engine not in SCREEN_OCR_ENGINES
+        language_ok = supports_ocr_language(self.settings.ocr_engine, self.settings.source_language)
+        can_use = not windows_ocr and language_ok and selected is not None
+        if preparing:
+            self.screen_auto_start_button.setText("준비 취소")
+        elif previewing:
+            self.screen_auto_start_button.setText("미리보기 취소")
+        elif running:
+            self.screen_auto_start_button.setText("실시간 번역 중지")
+        else:
+            self.screen_auto_start_button.setText("실시간 번역 시작")
+        self.screen_auto_start_button.setEnabled(preparing or previewing or running or can_use)
+        combo.setEnabled(not running and not busy)
+        self.screen_auto_refresh_button.setEnabled(not running and not busy)
+        self.screen_auto_preview_button.setEnabled(can_use and not busy)
+        self.screen_auto_check_button.setEnabled(can_use and not busy and not running)
+        self.screen_auto_hytrans_button.setEnabled(not busy and not running)
+        self.screen_auto_overlay_button.setEnabled(not busy and not running)
+        if windows_ocr:
+            self.screen_auto_status_label.setText(WINDOWS_OCR_MESSAGE)
+        elif not language_ok:
+            self.screen_auto_status_label.setText("선택한 OCR 엔진에서 이 원문 언어를 사용할 수 없습니다.")
+        else:
+            self.screen_auto_status_label.setText(workflow.message)
+
+    def _on_screen_workflow_state_changed(self) -> None:
+        self._refresh_screen_auto_ui()
+        self._publish_realtime_state()
+
+    def _on_screen_workflow_targets_changed(self) -> None:
+        self._refresh_screen_auto_ui()
+
+    def _on_screen_workflow_message(self, _message: str) -> None:
+        self._refresh_screen_auto_ui()
+
     def _build_translation_status_label(self, frame: QFrame) -> None:
         label = self._add_tab_label(frame, role="accent")
         label.setContentsMargins(4, 2, 4, 4)
@@ -951,8 +1125,8 @@ class MainWindow(TimerHost, QWidget):
         if self._closing:
             return
         self._schedule_translation_status_poll()
-        if (self._workflow_mode not in {"screen", "audio"}
-                or self.active_tab_name not in {"도구", "소리 번역"}
+        if (self._workflow_mode not in {"screen", "screen_auto", "audio"}
+                or self.active_tab_name not in {"도구", "소리 번역", "화면 전체 번역"}
                 or not self.isVisible() or self.isMinimized()):
             return
         target = self._translation_status_target()
@@ -1066,7 +1240,7 @@ class MainWindow(TimerHost, QWidget):
         self.tab_pages.setCurrentWidget(self._tab_scroll_areas[name])
         for tab_name, button in self.tab_buttons.items():
             button.set_variant("tab-active" if tab_name == name else "normal")
-        if name in {"도구", "소리 번역"}:
+        if name in {"도구", "소리 번역", "화면 전체 번역"}:
             self._schedule_translation_status_poll(immediately=True)
 
     def ocr_action_label(self) -> str:
@@ -2621,10 +2795,15 @@ class MainWindow(TimerHost, QWidget):
                 pass
             self._realtime_state_after_id = None
         realtime = self._realtime_ocr
-        active = realtime.active and not self._closing
+        auto_active = bool(
+            getattr(self, "_screen_workflow", None) is not None
+            and self._screen_workflow.is_running
+        )
+        active = (realtime.active or auto_active) and not self._closing
+        translation = (realtime.active and realtime.translate) or auto_active
         mekicopy_settings._write_state_text(REALTIME_STATE_FILENAME, json.dumps({
             "version": 1, "pid": os.getpid(), "active": active,
-            "translation": realtime.translate, "updatedAt": time.time(),
+            "translation": translation, "updatedAt": time.time(),
         }))
         if active:
             self._realtime_state_after_id = self.after(1000, self._publish_realtime_state)
@@ -2951,6 +3130,9 @@ class MainWindow(TimerHost, QWidget):
         self._hytrans_config_fingerprint = current_fingerprint
         profile = selected_api_settings.profiles.get(backend)
         self._translation_status_api_model = profile.model.strip() if profile else None
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.apply_settings(settings, current_fingerprint)
         set_debug_enabled(self.settings.debug_logging)
         self._apply_main_topmost()
         if self.subtitle_window is not None:
@@ -3047,6 +3229,9 @@ class MainWindow(TimerHost, QWidget):
             ):
                 return False
         self._closing = True
+        workflow = getattr(self, "_screen_workflow", None)
+        if workflow is not None:
+            workflow.close()
         if self._translation_status_after_id is not None:
             self.after_cancel(self._translation_status_after_id)
             self._translation_status_after_id = None

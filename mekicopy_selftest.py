@@ -245,7 +245,7 @@ def run_ui_self_test(
             raise RuntimeError(
                 f"main window height is {app.height()}, expected {window_height}"
             )
-        expected_tabs = {"영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성", "설정"}
+        expected_tabs = {"영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성", "화면 전체 번역", "설정"}
         if set(app.tab_frames) != expected_tabs:
             raise RuntimeError(f"unexpected main tabs: {set(app.tab_frames)}")
         if app._workflow_mode is not None:
@@ -278,6 +278,29 @@ def run_ui_self_test(
                 raise RuntimeError("detached button availability does not match translation mode")
         app.settings.realtime_ocr_enabled = initial_realtime_enabled
         app._sync_realtime_ocr()
+        workflow_modes = list(app.workflow_buttons)
+        if workflow_modes != ["screen", "screen_auto", "audio", "subtitle"]:
+            raise RuntimeError(f"unexpected workflow menu order: {workflow_modes}")
+        if app.workflow_buttons["screen_auto"].text() != "화면 전체를 실시간으로 번역(Beta)":
+            raise RuntimeError("screen-auto workflow menu text mismatch")
+        app._select_workflow("screen_auto")
+        ensure_application().processEvents()
+        if app._workflow_mode != "screen_auto" or not app.tab_frames["화면 전체 번역"].isVisible():
+            raise RuntimeError("screen-auto workflow did not show its dedicated page")
+        if app.tab_frames["행동"].isVisible() or app.tab_bar.isVisible():
+            raise RuntimeError("manual screen translation tabs leak into the screen-auto workflow")
+        initial_ocr_engine = app.settings.ocr_engine
+        app.settings.ocr_engine = "windows"
+        app._refresh_screen_auto_ui()
+        if app.screen_auto_start_button.isEnabled() or app.screen_auto_preview_button.isEnabled():
+            raise RuntimeError("Windows OCR must disable screen-auto start and preview")
+        if "Windows OCR은 화면 전체 번역에서 사용할 수 없습니다" not in app.screen_auto_status_label.text():
+            raise RuntimeError("Windows OCR screen-auto explanation is missing")
+        app.settings.ocr_engine = initial_ocr_engine
+        app._refresh_screen_auto_ui()
+        app._show_workflow_picker()
+        ensure_application().processEvents()
+        app._select_workflow("screen")
         app._select_tab("도구")
         ensure_application().processEvents()
         if not app.hytrans_button.isEnabled():

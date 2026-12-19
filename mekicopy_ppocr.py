@@ -165,14 +165,23 @@ class PaddleOcrEngine:
         self._mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
         self._std = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
-    def run_ocr(self, image, *, check_cancel: Callable[[], None] = _no_op) -> list[dict[str, str]]:
+    def run_ocr_with_boxes(
+        self, image, *, check_cancel: Callable[[], None] = _no_op
+    ) -> list[dict[str, object]]:
+        """Recognize each detected box and keep its corners in input pixels."""
         result = []
         for box in self._detect(image):
             check_cancel()
             text = self._recognize(_crop_box(image, box))
             if text:
-                result.append({"text": text})
+                result.append({"text": text, "quad": box.tolist()})
         return result
+
+    def run_ocr(self, image, *, check_cancel: Callable[[], None] = _no_op) -> list[dict[str, str]]:
+        return [
+            {"text": item["text"]}
+            for item in self.run_ocr_with_boxes(image, check_cancel=check_cancel)
+        ]
 
     def _detect(self, image):
         import cv2

@@ -98,8 +98,9 @@ def _validate_service_health(expected_app: str, payload: dict) -> str:
     return state
 
 
-def _probe_service(expected_app: str, base_url: str, timeout: float = 2.0) -> str:
-    health = _json_request(f"{base_url.rstrip('/')}/health", timeout=timeout)
+def _probe_service(expected_app: str, base_url: str, timeout: float = 2.0, *, health: dict | None = None) -> str:
+    if health is None:
+        health = _json_request(f"{base_url.rstrip('/')}/health", timeout=timeout)
     state = _validate_service_health(expected_app, health)
     if expected_app != "HYTrans":
         return state
@@ -287,6 +288,64 @@ def request_translation_and_show(
         timeout=timeout,
         method="POST",
     )
+    return _validated_translation_text(response)
+
+
+def _validated_screen_context_owner(context_owner: str) -> str:
+    value = str(context_owner)
+    if len(value) > 200:
+        raise ValueError("screen translation context_owner is too long")
+    parts = value.split(":")
+    if len(parts) != 3 or parts[0] != "screen-auto":
+        raise ValueError("screen translation context_owner must be screen-auto:<uuid>:<block_id>")
+    try:
+        uuid.UUID(parts[1])
+    except ValueError as exc:
+        raise ValueError("screen translation context_owner has an invalid session UUID") from exc
+    if not parts[2].strip():
+        raise ValueError("screen translation context_owner has an empty block id")
+    return value
+
+
+def request_screen_translation(
+    text: str,
+    *,
+    hytrans_url: str,
+    source_language: str,
+    context_owner: str,
+    is_cancelled: Callable[[], bool] | None = None,
+    timeout: float = 650.0,
+) -> str:
+    """Translate one screen-auto text block as an independent context.
+
+    Uses POST /translate?format=json with resetContext=True so unrelated menu,
+    dialogue and choice blocks never share hdTrans context. This function never
+    talks to MekiOverlayer; MekiOverlayer2 frames are sent by the screen-auto
+    controller after translation.
+    """
+    owner = _validated_screen_context_owner(context_owner)
+
+    def check_cancelled() -> None:
+        if is_cancelled is not None and is_cancelled():
+            raise RuntimeError("화면 전체 번역 요청이 취소되었습니다.")
+
+    check_cancelled()
+    payload = {
+        "text": text,
+        "sourceLanguage": source_language,
+        "realtime": True,
+        "contextOwner": owner,
+        "resetContext": True,
+    }
+    response = _json_request(
+        f"{hytrans_url.rstrip('/')}/translate?format=json",
+        payload,
+        timeout=timeout,
+        method="POST",
+    )
+    check_cancelled()
+    if not isinstance(response, dict):
+        raise RuntimeError("HYTrans 번역 응답이 올바르지 않습니다.")
     return _validated_translation_text(response)
 
 
