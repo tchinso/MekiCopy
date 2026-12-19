@@ -297,23 +297,33 @@ class OverlayCanvas(QWidget):
     def _draw_multiline(painter: QPainter, text: str, rect: QRectF, font: QFont) -> None:
         from PySide6.QtGui import QTextLayout, QTextOption
 
-        y = rect.top()
-        for paragraph in text.split("\n"):
-            layout = QTextLayout(paragraph, font)
-            option = QTextOption()
-            option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-            layout.setTextOption(option)
-            layout.beginLayout()
-            heights = 0.0
-            while True:
-                line = layout.createLine()
-                if not line.isValid():
+        if rect.isEmpty():
+            return
+        painter.save()
+        try:
+            painter.setClipRect(rect, Qt.ClipOperation.IntersectClip)
+            y = rect.top()
+            for paragraph in text.split("\n"):
+                if y >= rect.bottom():
                     break
-                line.setLineWidth(rect.width())
-                heights += line.height()
-            layout.endLayout()
-            layout.draw(painter, QPointF(rect.left(), y))
-            y += heights
+                layout = QTextLayout(paragraph, font)
+                option = QTextOption()
+                option.setWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
+                layout.setTextOption(option)
+                layout.beginLayout()
+                heights = 0.0
+                while True:
+                    line = layout.createLine()
+                    if not line.isValid():
+                        break
+                    line.setLineWidth(rect.width())
+                    line.setPosition(QPointF(0.0, heights))
+                    heights += line.height()
+                layout.endLayout()
+                layout.draw(painter, QPointF(rect.left(), y))
+                y += heights
+        finally:
+            painter.restore()
 
 
 class Overlay2Controller(QObject):
