@@ -221,6 +221,71 @@ def _restore_runtime_state(snapshot: dict[str, bytes | None]) -> None:
             _log_runtime_error("restore_runtime_state", exc)
 
 
+def _ensure_hardsub_selftest_checks(app: Any, window_size: tuple[int, int]) -> None:
+    """Verify the hard-subtitle workflow page, OCR restrictions, and buttons."""
+
+    settings = app.settings
+    saved = (
+        settings.ocr_engine, settings.source_language,
+        settings.hardsub_bottom_percent, settings.hardsub_skip_translation,
+    )
+    try:
+        settings.hardsub_bottom_percent = 15
+        app._show_workflow_picker()
+        app._select_workflow("hardsub")
+        ensure_application().processEvents()
+        if app._workflow_mode != "hardsub" or not app.tab_frames["하드서브 자막"].isVisible():
+            raise RuntimeError("hardsub workflow did not show its dedicated page")
+        if app.tab_bar.isVisible() or app.tab_frames["영상 자막 생성"].isVisible():
+            raise RuntimeError("speech tabs leak into the hardsub workflow")
+        if app.hardsub_open_button.text() != "하드서브 자막 도구 열기":
+            raise RuntimeError("hardsub tool button text mismatch")
+
+        settings.ocr_engine = "windows"
+        settings.source_language = "ja"
+        app._refresh_hardsub_ui()
+        if app.hardsub_open_button.isEnabled():
+            raise RuntimeError("Windows OCR must disable the hardsub tool button")
+        if not app.hardsub_settings_button.isEnabled():
+            raise RuntimeError("Windows OCR must keep the hardsub settings button enabled")
+        if app.hardsub_status_label.text() != "하드서브 자막은 MeikiOCR 또는 PP-OCR을 선택해 주세요.":
+            raise RuntimeError("Windows OCR hardsub explanation is missing or changed")
+
+        settings.ocr_engine = "meikiocr"
+        settings.source_language = "en"
+        app._refresh_hardsub_ui()
+        if app.hardsub_open_button.isEnabled():
+            raise RuntimeError("MeikiOCR English must disable the hardsub tool button")
+
+        settings.ocr_engine = "ppocr_v6_small"
+        settings.source_language = "en"
+        app._refresh_hardsub_ui()
+        if not app.hardsub_open_button.isEnabled():
+            raise RuntimeError("PP-OCR English must enable the hardsub tool button")
+        if "15%" not in app.hardsub_status_label.text():
+            raise RuntimeError("hardsub status does not show the default bottom range")
+        settings.hardsub_bottom_percent = 50
+        app._refresh_hardsub_ui()
+        if "50%" not in app.hardsub_status_label.text():
+            raise RuntimeError("hardsub status does not show the updated bottom range")
+
+        app.resize(app.minimumSize())
+        ensure_application().processEvents()
+        for button in (app.hardsub_open_button, app.hardsub_settings_button):
+            viewport = app._tab_scroll_areas["하드서브 자막"].viewport()
+            bottom = button.mapTo(viewport, button.rect().bottomRight()).y()
+            if bottom >= viewport.height():
+                raise RuntimeError("hardsub buttons are clipped at the minimum window size")
+        app.resize(*window_size)
+        app._show_workflow_picker()
+        ensure_application().processEvents()
+        if app._workflow_mode is not None:
+            raise RuntimeError("hardsub workflow could not return to the picker")
+    finally:
+        settings.ocr_engine, settings.source_language, settings.hardsub_bottom_percent, settings.hardsub_skip_translation = saved
+        app._refresh_hardsub_ui()
+
+
 def run_ui_self_test(
     create_window: Callable[[], QWidget],
     *,
@@ -245,7 +310,10 @@ def run_ui_self_test(
             raise RuntimeError(
                 f"main window height is {app.height()}, expected {window_height}"
             )
-        expected_tabs = {"영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성", "화면 전체 번역", "설정"}
+        expected_tabs = {
+            "영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성",
+            "하드서브 자막", "화면 전체 번역", "설정",
+        }
         if set(app.tab_frames) != expected_tabs:
             raise RuntimeError(f"unexpected main tabs: {set(app.tab_frames)}")
         if app._workflow_mode is not None:
@@ -279,10 +347,12 @@ def run_ui_self_test(
         app.settings.realtime_ocr_enabled = initial_realtime_enabled
         app._sync_realtime_ocr()
         workflow_modes = list(app.workflow_buttons)
-        if workflow_modes != ["screen", "screen_auto", "audio", "subtitle"]:
+        if workflow_modes != ["screen", "screen_auto", "audio", "subtitle", "hardsub"]:
             raise RuntimeError(f"unexpected workflow menu order: {workflow_modes}")
         if app.workflow_buttons["screen_auto"].text() != "화면 전체를 실시간으로 번역(Beta)":
             raise RuntimeError("screen-auto workflow menu text mismatch")
+        if app.workflow_buttons["hardsub"].text() != "영상 파일의 하드서브된 자막을 번역(Beta)":
+            raise RuntimeError("hardsub workflow menu text mismatch")
         app._select_workflow("screen_auto")
         ensure_application().processEvents()
         if app._workflow_mode != "screen_auto" or not app.tab_frames["화면 전체 번역"].isVisible():
@@ -318,6 +388,7 @@ def run_ui_self_test(
             ensure_application().processEvents()
             if app._workflow_mode is not None:
                 raise RuntimeError(f"{workflow} workflow could not return to the picker")
+        _ensure_hardsub_selftest_checks(app, window_size)
         app._select_workflow("screen")
         app._select_tab("영역 설정")
         ensure_application().processEvents()

@@ -23,7 +23,13 @@ from PySide6.QtWidgets import (
 )
 
 from PIL import Image
-from source_languages import supports_ocr_language
+from source_languages import (
+    OCR_ENGINES,
+    SOURCE_LANGUAGES,
+    normalize_source_language,
+    supports_hardsub_ocr,
+    supports_ocr_language,
+)
 from mekicopy_screen_workflow import ScreenWorkflowController, WINDOWS_OCR_MESSAGE
 from mekicopy_screen_realtime import SCREEN_OCR_ENGINES
 from mekicopy_capture import (
@@ -105,6 +111,7 @@ from mekicopy_settings import (
     load_detached_geometry,
     load_detached_region,
     load_settings,
+    normalize_hardsub_bottom_percent,
     normalize_language_settings,
     parse_detached_geometry,
     save_bookmarks,
@@ -113,6 +120,7 @@ from mekicopy_settings import (
     save_settings,
 )
 from mekicopy_settings_window import SettingsWindow
+from meki_hardsub_pipeline import HARDSUB_WINDOWS_OCR_MESSAGE
 from meki_subtitle_window import MekiSubtitleWindow
 from hytrans.model_files import PLAMO3_PROFILE, get_model_profile
 from hytrans.api_settings import (
@@ -155,9 +163,9 @@ from win32_overlay import TopmostWindowController
 import mekicopy_settings
 
 MAIN_WINDOW_WIDTH = 534
-MAIN_WINDOW_HEIGHT = 338
+MAIN_WINDOW_HEIGHT = 390
 MAIN_WINDOW_MIN_WIDTH = 456
-MAIN_WINDOW_MIN_HEIGHT = 330
+MAIN_WINDOW_MIN_HEIGHT = 382
 MAIN_TAB_BAR_WIDTH = 116
 OCR_BUTTON_HEIGHT_PX = 148
 GLOBAL_HOTKEY_POLL_MS = 50
@@ -773,6 +781,7 @@ class MainWindow(TimerHost, QWidget):
             ("screen_auto", "화면 전체를 실시간으로 번역(Beta)"),
             ("audio", "스피커에서 나오는 음성 번역"),
             ("subtitle", "영상 파일의 한국어 자막 생성"),
+            ("hardsub", "영상 파일의 하드서브된 자막을 번역(Beta)"),
         ):
             button = RoundedButton(
                 self.workflow_picker, text=label,
@@ -817,7 +826,8 @@ class MainWindow(TimerHost, QWidget):
         self._tab_scroll_areas: dict[str, QScrollArea] = {}
 
         for name in (
-            "영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성", "화면 전체 번역", "설정",
+            "영역 설정", "캡쳐 설정", "도구", "행동", "소리 번역", "영상 자막 생성",
+            "하드서브 자막", "화면 전체 번역", "설정",
         ):
             button = RoundedButton(self.tab_bar, text=name, anchor="w", height=34, radius=12)
             if name == "설정":
@@ -847,6 +857,7 @@ class MainWindow(TimerHost, QWidget):
         self._build_capture_tab(self.tab_frames["캡쳐 설정"])
         self._build_audio_tab(self.tab_frames["소리 번역"])
         self._build_subtitle_tab(self.tab_frames["영상 자막 생성"])
+        self._build_hardsub_tab(self.tab_frames["하드서브 자막"])
         self._build_screen_auto_tab(self.tab_frames["화면 전체 번역"])
         self._build_tools_tab(self.tab_frames["도구"])
         self._build_action_tab(self.tab_frames["행동"])
@@ -873,6 +884,7 @@ class MainWindow(TimerHost, QWidget):
             "screen_auto": ("화면 전체 번역(Beta)", ("화면 전체 번역",)),
             "audio": ("소리 번역", ("소리 번역",)),
             "subtitle": ("영상 자막 생성", ("영상 자막 생성",)),
+            "hardsub": ("하드서브 자막(Beta)", ("하드서브 자막",)),
         }
         title, tabs = choices[mode]
         previous_mode = self._workflow_mode
@@ -898,6 +910,8 @@ class MainWindow(TimerHost, QWidget):
                 workflow.refresh_targets()
             self._refresh_screen_auto_ui()
             self._schedule_translation_status_poll(immediately=True)
+        elif mode == "hardsub":
+            self._refresh_hardsub_ui()
 
     @staticmethod
     def _add_tab_label(frame: QFrame, text: str = "", *, role: str = "") -> QLabel:
@@ -1178,10 +1192,51 @@ class MainWindow(TimerHost, QWidget):
             frame, "영상 파일의 음성을 인식하고 번역해 한국어 자막 파일을 만듭니다.",
             role="muted",
         )
-        self._add_tab_button(
+        self.subtitle_open_button = self._add_tab_button(
             frame, "자막 제작 도구 열기", self._on_open_meki_subtitle, variant="primary",
         )
         self._add_tab_button(frame, "설정", self._on_open_settings)
+
+    def _build_hardsub_tab(self, frame: QFrame) -> None:
+        self.hardsub_status_label = self._add_tab_label(frame, role="accent")
+        self.hardsub_status_label.setContentsMargins(4, 2, 4, 4)
+        self.hardsub_open_button = self._add_tab_button(
+            frame, "하드서브 자막 도구 열기", self._on_open_hardsub_subtitle, variant="primary",
+        )
+        self.hardsub_settings_button = self._add_tab_button(frame, "설정", self._on_open_settings)
+        self._refresh_hardsub_ui()
+
+    def _hardsub_available(self, settings) -> bool:
+        engine = str(getattr(settings, "ocr_engine", "") or "").strip().lower()
+        language = normalize_source_language(getattr(settings, "source_language", "ja"))
+        return supports_hardsub_ocr(engine, language)
+
+    def _hardsub_status_text(self, settings) -> str:
+        engine = str(getattr(settings, "ocr_engine", "") or "").strip().lower()
+        language = normalize_source_language(getattr(settings, "source_language", "ja"))
+        if engine == "windows":
+            return HARDSUB_WINDOWS_OCR_MESSAGE
+        if not self._hardsub_available(settings):
+            engine_label = OCR_ENGINES.get(engine, engine or OCR_ENGINES["meikiocr"])
+            return (
+                f"{engine_label}에서는 {SOURCE_LANGUAGES[language]} 하드서브 자막을 인식할 수 없습니다. "
+                "설정에서 MeikiOCR 또는 PP-OCR을 선택해 주세요."
+            )
+        percent = normalize_hardsub_bottom_percent(
+            getattr(settings, "hardsub_bottom_percent", 15)
+        )
+        return (
+            f"{OCR_ENGINES.get(engine, engine)} · {SOURCE_LANGUAGES[language]} · "
+            f"하단 {percent}% · 0.5초 간격"
+        )
+
+    def _refresh_hardsub_ui(self) -> None:
+        button = getattr(self, "hardsub_open_button", None)
+        label = getattr(self, "hardsub_status_label", None)
+        if button is None or label is None:
+            return
+        button.setEnabled(self._hardsub_available(self.settings))
+        label.setText(self._hardsub_status_text(self.settings))
 
     @staticmethod
     def _bring_forward(window: QWidget) -> None:
@@ -1190,9 +1245,33 @@ class MainWindow(TimerHost, QWidget):
         window.activateWindow()
 
     def _on_open_meki_subtitle(self) -> None:
-        if self.subtitle_window is not None:
-            self._bring_forward(self.subtitle_window)
-            return
+        self._open_subtitle_window(hardsub=False)
+
+    def _on_open_hardsub_subtitle(self) -> None:
+        self._open_subtitle_window(hardsub=True)
+
+    def _open_subtitle_window(self, *, hardsub: bool) -> None:
+        existing = self.subtitle_window
+        if existing is not None:
+            if bool(getattr(existing, "_hardsub", False)) == bool(hardsub):
+                self._bring_forward(existing)
+                return
+            if existing.is_running:
+                self._bring_forward(existing)
+                messagebox.showinfo(
+                    "MekiCopy",
+                    "다른 자막 작업이 진행 중입니다. 현재 작업이 끝난 뒤 이 화면을 다시 열어 주세요.",
+                    parent=self,
+                )
+                return
+            previous = self.subtitle_window
+            self.subtitle_window = None
+            previous.close()
+            if self.subtitle_window is not None:
+                # A close veto or a live worker must never let a second window
+                # overwrite ownership of this.settings-driven job.
+                self._bring_forward(self.subtitle_window)
+                return
 
         def forget_window() -> None:
             self.subtitle_window = None
@@ -1203,6 +1282,7 @@ class MainWindow(TimerHost, QWidget):
             hytrans_url=self._hytrans_base_url,
             start_hytrans=self._on_start_hytrans,
             on_destroy=forget_window,
+            hardsub=hardsub,
         )
         self.subtitle_window = window
         _set_window_icon(window)
@@ -3137,6 +3217,7 @@ class MainWindow(TimerHost, QWidget):
         self._apply_main_topmost()
         if self.subtitle_window is not None:
             self.subtitle_window.refresh_settings(self.settings)
+        self._refresh_hardsub_ui()
         self._apply_overlay_mode_ui()
         self._sync_realtime_ocr()
         self._send_overlayer_config(log_errors=False)

@@ -307,6 +307,8 @@ class AppSettings:
     realtime_ocr_interval: float = 1.0
     source_language: str = DEFAULT_SOURCE_LANGUAGE
     ocr_engine: str = DEFAULT_OCR_ENGINE
+    hardsub_bottom_percent: int = 15
+    hardsub_skip_translation: bool = False
     hytrans_backend: str = "hdtrans"
     hytrans_model_id: str = DEFAULT_MODEL_ID
     hytrans_port: int = HYTRANS_DEFAULT_PORT
@@ -338,6 +340,18 @@ class AppSettings:
     debug_logging: bool = False
 
 
+def normalize_hardsub_bottom_percent(value: object) -> int:
+    """Clamp the recognized bottom slice to 1-100 percent, defaulting to 15."""
+
+    if isinstance(value, bool):
+        return 15
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return 15
+    return max(1, min(100, number))
+
+
 def normalize_language_settings(settings: AppSettings) -> AppSettings:
     from hytrans.config import supports_source_language
 
@@ -350,6 +364,7 @@ def normalize_language_settings(settings: AppSettings) -> AppSettings:
         settings,
         source_language=language,
         ocr_engine=normalize_ocr_engine(settings.ocr_engine, language),
+        hardsub_bottom_percent=normalize_hardsub_bottom_percent(settings.hardsub_bottom_percent),
         hytrans_backend=backend,
         hytrans_model_id=model,
         audio_stt_model=normalize_stt_model(settings.audio_stt_model, language),

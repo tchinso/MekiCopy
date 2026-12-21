@@ -193,6 +193,7 @@ class ApiTranslationIntegrationTests(unittest.TestCase):
             _configure_global_hotkey=mock.Mock(return_value=(True, "")),
             subtitle_window=None,
             _apply_main_topmost=mock.Mock(),
+            _refresh_hardsub_ui=mock.Mock(),
             _apply_overlay_mode_ui=mock.Mock(),
             _sync_realtime_ocr=mock.Mock(),
             _send_overlayer_config=mock.Mock(),

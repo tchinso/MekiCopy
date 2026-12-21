@@ -42,7 +42,13 @@ from hytrans.config import supports_source_language
 from hytrans.model_files import MT15_PROFILE, PLAMO3_PROFILE, get_model_profile
 from mekicopy_hotkey import DEFAULT_GLOBAL_HOTKEY, parse_hotkey
 from mekicopy_realtime import REALTIME_INTERVALS, normalize_interval
-from mekicopy_settings import AppSettings, _geometry_size, _normalize_font_name, load_detached_geometry
+from mekicopy_settings import (
+    AppSettings,
+    _geometry_size,
+    _normalize_font_name,
+    load_detached_geometry,
+    normalize_hardsub_bottom_percent,
+)
 from mekicopy_theme import ACCENT_INK, BG, BORDER, DISABLED_FG, RoundedButton, configure_window_theme
 from service_ports import validate_unique_ports
 from source_languages import OCR_ENGINES, SOURCE_LANGUAGES, supports_ocr_language
@@ -499,6 +505,32 @@ class SettingsWindow(QDialog):
         recognition.addRow(self.windows_ocr_help)
         self.ocr_engine.currentIndexChanged.connect(self._update_ocr_help)
 
+        hardsub_section = _section(page, "하드서브 자막(Beta)")
+        hardsub_form = _form(hardsub_section)
+        self.hardsub_bottom_percent = _number_field(
+            hardsub_form,
+            "하단 인식 범위 (%)",
+            normalize_hardsub_bottom_percent(settings.hardsub_bottom_percent),
+            1,
+            100,
+        )
+        self.hardsub_bottom_percent.setToolTip(
+            "영상 화면의 아래쪽에서 이 비율만큼만 인식합니다. 기본 15%이며, 50%는 화면 아래쪽 절반입니다."
+        )
+        self.hardsub_skip_translation = _checkbox(
+            hardsub_section,
+            "한국어로 번역하지 않음",
+            settings.hardsub_skip_translation,
+        )
+        self.hardsub_skip_translation.setToolTip(
+            "원문 언어로 인식한 하드서브 자막만 SRT로 저장하고 번역 엔진을 사용하지 않습니다."
+        )
+        hardsub_section.addWidget(
+            _description(
+                "영상 파일의 하드서브 자막을 0.5초 간격으로 인식합니다. Windows OCR은 이 기능에서 사용할 수 없습니다."
+            )
+        )
+
         translation = _section(page, "번역 엔진")
         translation.addWidget(_description("화면 번역, 음성인식, 자막에서 함께 사용하는 설정입니다."))
         self.hytrans_backend = _SettingsComboBox()
@@ -708,6 +740,8 @@ class SettingsWindow(QDialog):
             realtime_ocr_interval=normalize_interval(self.realtime_ocr_interval.currentText()),
             source_language=self.source_language.currentData(),
             ocr_engine=self.ocr_engine.currentData(),
+            hardsub_bottom_percent=self.hardsub_bottom_percent.value(),
+            hardsub_skip_translation=self.hardsub_skip_translation.isChecked(),
             hytrans_backend=backend,
             hytrans_model_id=model.key,
             hytrans_port=ports[0],

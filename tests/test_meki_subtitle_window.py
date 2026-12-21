@@ -13,6 +13,7 @@ from unittest import mock
 from PySide6.QtWidgets import QWidget
 from mekicopy_theme import ensure_application
 
+import mekicopy
 import meki_subtitle_window as subtitle_ui
 from meki_subtitle_pipeline import SubtitleCancelledError
 from meki_subtitle_window import MekiSubtitleWindow
@@ -83,6 +84,73 @@ class SubtitleJobOrderingTests(unittest.TestCase):
         process.assert_not_called()
         event = window._events.get_nowait()
         self.assertEqual(event[:2], ("error", "모델 준비 시간 초과"))
+
+    def test_hardsub_job_waits_for_translation_then_uses_only_the_ocr_pipeline(self) -> None:
+        window = self._window()
+        summary = object()
+        hardsub_options = {
+            "ocr_engine": "ppocr_v6_small", "bottom_percent": 50,
+            "source_language": "en", "translate_to_korean": True,
+        }
+        with (
+            mock.patch.object(subtitle_ui, "process_hardsub_video", return_value=summary) as process,
+            mock.patch.object(subtitle_ui, "process_video") as speech,
+            mock.patch.object(subtitle_ui, "shared_stt_model_root") as shared_root,
+        ):
+            MekiSubtitleWindow._run_job(
+                window, Path("video.mp4"), Path("video.ko.srt"), "", "int8",
+                translate_to_korean=True, wait_for_hytrans_before_stt=True,
+                hardsub_options=hardsub_options,
+            )
+        window._wait_for_hytrans_ready.assert_called_once_with(progress_ratio=0.0)
+        speech.assert_not_called()
+        shared_root.assert_not_called()
+        kwargs = process.call_args.kwargs
+        self.assertEqual(kwargs["ocr_engine"], "ppocr_v6_small")
+        self.assertEqual(kwargs["bottom_percent"], 50)
+        self.assertEqual(kwargs["source_language"], "en")
+        self.assertTrue(kwargs["translate_to_korean"])
+        self.assertIsNotNone(kwargs["translate"])
+        window._translate.assert_not_called()
+        self.assertEqual(window._events.get_nowait(), ("done", summary))
+
+    def test_hardsub_job_can_inject_its_own_translation_choice(self) -> None:
+        window = self._window()
+        options = {
+            "ocr_engine": "meikiocr", "bottom_percent": 15,
+            "source_language": "ja", "translate_to_korean": False,
+        }
+        with (
+            mock.patch.object(subtitle_ui, "process_hardsub_video", return_value=object()) as process,
+            mock.patch.object(subtitle_ui, "process_video") as speech,
+        ):
+            MekiSubtitleWindow._run_job(
+                window, Path("video.mp4"), Path("video.ja.srt"), "", "int8",
+                translate_to_korean=True, wait_for_hytrans_before_stt=True,
+                hardsub_options=options,
+            )
+        window._wait_for_hytrans_ready.assert_not_called()
+        window._translate.assert_not_called()
+        speech.assert_not_called()
+        self.assertIsNone(process.call_args.kwargs["translate"])
+        self.assertFalse(process.call_args.kwargs["translate_to_korean"])
+        self.assertIs(process.call_args.kwargs["log"], window._emit_log)
+        self.assertIs(process.call_args.kwargs["status"], window._emit_status)
+
+    def test_hardsub_job_cancelled_while_waiting_for_model_is_not_started(self) -> None:
+        window = self._window()
+        window._wait_for_hytrans_ready.side_effect = SubtitleCancelledError("취소됨")
+        options = {
+            "ocr_engine": "meikiocr", "bottom_percent": 15,
+            "source_language": "ja", "translate_to_korean": True,
+        }
+        with mock.patch.object(subtitle_ui, "process_hardsub_video") as process:
+            MekiSubtitleWindow._run_job(
+                window, Path("video.mp4"), Path("video.ko.srt"), "", "int8",
+                wait_for_hytrans_before_stt=True, hardsub_options=options,
+            )
+        process.assert_not_called()
+        self.assertEqual(window._events.get_nowait(), ("cancelled", "취소됨"))
 
 
 class SubtitleReadinessTests(unittest.TestCase):
@@ -194,6 +262,185 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         self.start_hytrans.assert_called_once_with()
         self.assertEqual(args[4:], (True, False))
 
+    def test_hardsub_window_is_separate_from_speech_mode(self) -> None:
+        from mekicopy_settings import AppSettings
+        settings = AppSettings(ocr_engine="ppocr_v6_small", source_language="en", hardsub_bottom_percent=50)
+        window = MekiSubtitleWindow(
+            self.root, settings=settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(window.deleteLater)
+        self.assertIn("하드서브", window.windowTitle())
+        self.assertNotIn("하드서브", self.window.windowTitle())
+        self.assertFalse(window.stt_model_combo.isVisible())
+        self.assertFalse(window.vad_preset_combo.isVisible())
+        self.assertTrue(window.hardsub_info_label.isVisibleTo(window))
+        self.assertIn("PP-OCRv6 small", window.hardsub_info_label.text())
+        self.assertIn("영어", window.hardsub_info_label.text())
+        self.assertIn("하단 50%", window.hardsub_info_label.text())
+        self.assertTrue(window.start_button.isEnabled())
+        window.show()
+        self.assertTrue(window.hardsub_info_label.isVisible())
+        self.assertFalse(window.stt_model_combo.isVisible())
+
+    def test_hardsub_window_disables_start_for_windows_ocr_and_unsupported_language(self) -> None:
+        from mekicopy_settings import AppSettings
+        settings = AppSettings(ocr_engine="windows", source_language="ja")
+        window = MekiSubtitleWindow(
+            self.root, settings=settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(window.deleteLater)
+        self.assertFalse(window.start_button.isEnabled())
+        self.assertIn("하드서브 자막은 MeikiOCR 또는 PP-OCR을 선택해 주세요.", window.hardsub_info_label.text())
+        window.refresh_settings(AppSettings(ocr_engine="meikiocr", source_language="en"))
+        self.assertFalse(window.start_button.isEnabled())
+        self.assertIn("MeikiOCR에서는 영어 하드서브 자막을 인식할 수 없습니다", window.hardsub_info_label.text())
+        window.refresh_settings(AppSettings(ocr_engine="ppocr_v6_medium", source_language="zh"))
+        self.assertTrue(window.start_button.isEnabled())
+        self.assertIn("PP-OCRv6 medium", window.hardsub_info_label.text())
+
+    def test_hardsub_start_blocks_invalid_engine_before_hytrans_and_snapshots_options(self) -> None:
+        from mekicopy_settings import AppSettings
+        settings = AppSettings(
+            ocr_engine="ppocr_v6_small", source_language="en",
+            hardsub_bottom_percent=50, hardsub_skip_translation=True,
+        )
+        window = MekiSubtitleWindow(
+            self.root, settings=settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(window.deleteLater)
+        self.assertTrue(window.skip_translation_check.isChecked())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "video.mp4"
+            source.touch()
+            window.input_entry.setText(str(source))
+            window.output_entry.setText(str(root / "video.ko.srt"))
+            window._set_default_output()
+            self.assertIn("video.en.srt", window.output_entry.text())
+            window.skip_translation_check.setChecked(False)
+            self.assertIn("video.ko.srt", window.output_entry.text())
+            with mock.patch.object(subtitle_ui.threading, "Thread") as thread:
+                thread.return_value.is_alive.return_value = False
+                window._start()
+            thread.return_value.start.assert_called_once_with()
+            args = thread.call_args.kwargs["args"]
+            self.assertEqual(args[4:], (True, False))
+            options = thread.call_args.kwargs["kwargs"]["hardsub_options"]
+            self.assertEqual(options, {
+                "ocr_engine": "ppocr_v6_small", "bottom_percent": 50,
+                "source_language": "en", "translate_to_korean": True,
+            })
+            self.assertEqual(thread.call_args.kwargs["kwargs"]["source_language"], "en")
+            self.assertNotIn("vad_preset", thread.call_args.kwargs["kwargs"])
+            settings.hardsub_bottom_percent = 100
+            settings.ocr_engine = "windows"
+            self.assertEqual(options["bottom_percent"], 50)
+            self.assertEqual(options["ocr_engine"], "ppocr_v6_small")
+
+            window._worker = None
+            settings.ocr_engine = "windows"
+            window.refresh_settings(settings)
+            self.assertFalse(window.start_button.isEnabled())
+            with mock.patch.object(subtitle_ui.messagebox, "showerror") as showerror:
+                window._start()
+            showerror.assert_called_once()
+            self.assertIn("MeikiOCR 또는 PP-OCR", showerror.call_args.args[1])
+            self.assertEqual(thread.call_count, 1)
+            settings.ocr_engine = "meikiocr"
+            settings.source_language = "en"
+            window.refresh_settings(settings)
+            with mock.patch.object(subtitle_ui.messagebox, "showerror") as showerror:
+                window._start()
+            showerror.assert_called_once()
+            self.assertEqual(thread.call_count, 1)
+
+    def test_hardsub_source_only_start_never_launches_hytrans(self) -> None:
+        from mekicopy_settings import AppSettings
+        settings = AppSettings(
+            ocr_engine="meikiocr", source_language="ja",
+            hardsub_bottom_percent=15, hardsub_skip_translation=True,
+        )
+        window = MekiSubtitleWindow(
+            self.root, settings=settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(window.deleteLater)
+        self.assertTrue(window.skip_translation_check.isChecked())
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "video.mp4"
+            source.touch()
+            window.input_entry.setText(str(source))
+            window.output_entry.setText(str(root / "video.ko.srt"))
+            with mock.patch.object(subtitle_ui.threading, "Thread") as thread:
+                thread.return_value.is_alive.return_value = False
+                window._start()
+            self.start_hytrans.assert_not_called()
+            args = thread.call_args.kwargs["args"]
+            self.assertEqual(args[4:], (False, False))
+            options = thread.call_args.kwargs["kwargs"]["hardsub_options"]
+            self.assertFalse(options["translate_to_korean"])
+            self.assertEqual(options["bottom_percent"], 15)
+
+    def test_hardsub_default_applies_only_to_new_or_refreshed_idle_window(self) -> None:
+        from mekicopy_settings import AppSettings
+        settings = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=15, hardsub_skip_translation=False)
+        window = MekiSubtitleWindow(
+            self.root, settings=settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(window.deleteLater)
+        self.assertFalse(window.skip_translation_check.isChecked())
+        window.skip_translation_check.setChecked(True)
+        refreshed = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=50, hardsub_skip_translation=False)
+        window.refresh_settings(refreshed)
+        self.assertTrue(window.skip_translation_check.isChecked())
+        self.assertIn("하단 50%", window.hardsub_info_label.text())
+        changed_default = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=50, hardsub_skip_translation=True)
+        window.refresh_settings(changed_default)
+        self.assertTrue(window.skip_translation_check.isChecked())
+        window.skip_translation_check.setChecked(False)
+        window.refresh_settings(changed_default)
+        self.assertFalse(window.skip_translation_check.isChecked())
+        changing_only_percent = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=70, hardsub_skip_translation=True)
+        window.refresh_settings(changing_only_percent)
+        self.assertFalse(window.skip_translation_check.isChecked())
+        self.assertIn("하단 70%", window.hardsub_info_label.text())
+        window._worker = mock.Mock(is_alive=mock.Mock(return_value=True))
+        window._pending_hardsub_skip_default = True
+        captured: list[bool] = []
+        with mock.patch.object(window.skip_translation_check, "setChecked", side_effect=lambda value: captured.append(value)):
+            window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=15, hardsub_skip_translation=False))
+            self.assertEqual(captured, [])
+            window._worker = None
+            window._apply_pending_hardsub_default()
+        self.assertEqual(captured, [False])
+        self.assertFalse(window.skip_translation_check.isChecked())
+
+        # A default changed during the job and then reverted before completion
+        # must not leave a stale pending value or alter the job's own choice.
+        window._worker = mock.Mock(is_alive=mock.Mock(return_value=True))
+        window._known_hardsub_skip_default = False
+        window.skip_translation_check.setChecked(True)  # this job's own choice
+        captured.clear()
+        with mock.patch.object(window.skip_translation_check, "setChecked", side_effect=lambda value: captured.append(value)):
+            window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_skip_translation=True))
+            self.assertTrue(window.skip_translation_check.isChecked())
+            window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_skip_translation=False))
+            self.assertIsNone(window._pending_hardsub_skip_default)
+            window._worker = None
+            window._apply_pending_hardsub_default()
+        self.assertEqual(captured, [])
+        self.assertTrue(window.skip_translation_check.isChecked())
+
     def test_translation_option_updates_output_language_and_action(self) -> None:
         self.assertFalse(self.window.skip_translation_check.isChecked())
         self.window.output_entry.setText("video.ko.srt")
@@ -204,6 +451,81 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         self.window.skip_translation_check.setChecked(False)
         self.assertEqual(self.window.output_entry.text(), "video.ko.srt")
         self.assertIn("한국어", self.window.start_button.text())
+
+
+class SubtitleWindowOwnershipTests(unittest.TestCase):
+    @staticmethod
+    def _make_window(_parent, **kwargs):
+        window = SimpleNamespace(
+            _hardsub=bool(kwargs.get("hardsub", False)),
+            is_running=False,
+            show=mock.Mock(),
+        )
+
+        def close() -> None:
+            callback = kwargs.get("on_destroy")
+            if callback is not None:
+                callback()
+
+        window.close = close
+        return window
+
+    @staticmethod
+    def _owner(window):
+        return SimpleNamespace(
+            subtitle_window=window,
+            settings=SimpleNamespace(),
+            _hytrans_base_url=lambda: "http://localhost:6996",
+            _on_start_hytrans=mock.Mock(return_value=True),
+            _bring_forward=mock.Mock(),
+        )
+
+    def _open(self, owner, *, hardsub: bool):
+        with (
+            mock.patch.object(mekicopy, "MekiSubtitleWindow", side_effect=self._make_window) as window_cls,
+            mock.patch.object(mekicopy, "_set_window_icon"),
+        ):
+            mekicopy.MainWindow._open_subtitle_window(owner, hardsub=hardsub)
+        return window_cls
+
+    def test_same_mode_brings_the_existing_window_forward(self) -> None:
+        existing = SimpleNamespace(_hardsub=True, is_running=False, close=mock.Mock())
+        owner = self._owner(existing)
+        window_cls = self._open(owner, hardsub=True)
+        window_cls.assert_not_called()
+        owner._bring_forward.assert_called_once_with(existing)
+        existing.close.assert_not_called()
+
+    def test_switching_idle_modes_closes_the_old_window_and_opens_new(self) -> None:
+        existing = SimpleNamespace(_hardsub=False, is_running=False, close=mock.Mock())
+        owner = self._owner(existing)
+        window_cls = self._open(owner, hardsub=True)
+        existing.close.assert_called_once_with()
+        window_cls.assert_called_once()
+        self.assertTrue(window_cls.call_args.kwargs["hardsub"])
+        created = owner.subtitle_window
+        self.assertTrue(created._hardsub)
+        created.show.assert_called_once_with()
+
+        existing_hardsub = SimpleNamespace(_hardsub=True, is_running=False, close=mock.Mock())
+        owner = self._owner(existing_hardsub)
+        window_cls = self._open(owner, hardsub=False)
+        existing_hardsub.close.assert_called_once_with()
+        self.assertFalse(window_cls.call_args.kwargs["hardsub"])
+
+    def test_running_other_mode_is_forwarded_without_new_window_or_close(self) -> None:
+        existing = SimpleNamespace(_hardsub=False, is_running=True, close=mock.Mock())
+        owner = self._owner(existing)
+        with (
+            mock.patch.object(mekicopy, "MekiSubtitleWindow") as window_cls,
+            mock.patch.object(mekicopy.messagebox, "showinfo") as showinfo,
+        ):
+            mekicopy.MainWindow._open_subtitle_window(owner, hardsub=True)
+        window_cls.assert_not_called()
+        existing.close.assert_not_called()
+        owner._bring_forward.assert_called_once_with(existing)
+        showinfo.assert_called_once()
+        self.assertIs(owner.subtitle_window, existing)
 
 
 if __name__ == "__main__":

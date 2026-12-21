@@ -514,6 +514,165 @@ def _model_label(model_key: str) -> str:
     return str(getattr(selected, "status_name", None) or getattr(selected, "label", None) or model_key)
 
 
+def _resolve_subtitle_paths(
+    input_path: str | Path,
+    output_path: str | Path,
+    *,
+    source_language: str,
+    translate_to_korean: bool,
+) -> tuple[Path, Path, Path]:
+    """Validate the source video and resolve the Korean/source SRT paths."""
+
+    source = Path(input_path).expanduser().resolve()
+    destination = Path(output_path).expanduser().resolve()
+    source_destination = subtitle_path_for_language(destination, source_language)
+    if translate_to_korean and source_destination == destination:
+        raise ValueError(f"한국어 자막은 .{source_language}.srt와 다른 경로에 저장해 주세요.")
+    if not translate_to_korean:
+        destination = source_destination
+    if not source.is_file():
+        raise FileNotFoundError(f"영상 파일이 없습니다: {source}")
+    if source in {destination, source_destination}:
+        raise ValueError("입력 영상과 출력 SRT 경로가 같습니다.")
+    if translate_to_korean and destination == source_destination:
+        raise ValueError(f"한국어 자막은 .{source_language}.srt와 다른 경로에 저장해 주세요.")
+    return source, destination, source_destination
+
+
+def publish_subtitle_results(
+    results: list[tuple[float, float, str]],
+    *,
+    destination: Path,
+    source_destination: Path,
+    source_language: str,
+    media_duration: float,
+    vad_intervals: int,
+    started: float,
+    translate: TranslationCallable | None = None,
+    translation_url: str | None = None,
+    translate_to_korean: bool = True,
+    translation_timeout: float = DEFAULT_TRANSLATION_TIMEOUT_SECONDS,
+    status: StatusCallback | None = None,
+    log: LogCallback | None = None,
+    cancel_event: Any = None,
+    empty_message: str = "인식된 음성이 없어 빈 SRT를 저장했습니다.",
+) -> SubtitleProcessSummary:
+    """Publish recognized source cues and optionally their Korean translation.
+
+    The complete source SRT is written before any translation request.  It is
+    removed only after every cue has been translated and the Korean file has
+    been published successfully, so cancellation or failure never discards the
+    reusable transcript.  destination is the Korean path when
+    translate_to_korean is true and equals source_destination otherwise.
+    """
+
+    source_language = normalize_source_language(source_language)
+    language_label = SOURCE_LANGUAGES[source_language]
+    source_count = write_srt_atomic(
+        (SubtitleEntry(start, end, text) for start, end, text in results),
+        source_destination,
+    )
+    if log:
+        for start_time, end_time, text in results:
+            log(f"[{start_time:.3f}–{end_time:.3f}] {source_language.upper()}  {text}")
+        log(f"{language_label} 자막 저장: {source_destination}")
+    if not translate_to_korean:
+        _status(status, 1.0, f"완료: {language_label} 자막 {source_count}개를 저장했습니다.")
+        return SubtitleProcessSummary(
+            output_path=source_destination,
+            media_duration=media_duration,
+            vad_intervals=vad_intervals,
+            recognized=len(results),
+            translated=0,
+            translation_failures=0,
+            elapsed=time.perf_counter() - started,
+            source_language=source_language,
+        )
+    if not results:
+        count = write_srt_atomic([], destination)
+        source_destination.unlink(missing_ok=True)
+        _status(status, 1.0, empty_message)
+        return SubtitleProcessSummary(
+            output_path=destination,
+            media_duration=media_duration,
+            vad_intervals=vad_intervals,
+            recognized=0,
+            translated=count,
+            translation_failures=0,
+            elapsed=time.perf_counter() - started,
+            source_language=source_language,
+        )
+
+    translator = _translation_callable(
+        translate=translate,
+        translation_url=translation_url,
+        source_language=source_language,
+    )
+    if translator is None:
+        raise RuntimeError("HYTrans가 준비되지 않았습니다. HYTrans를 먼저 실행해 주세요.")
+    _status(status, 0.66, "HYTrans로 한국어 번역을 시작합니다.")
+    entries: list[SubtitleEntry] = []
+    failures = 0
+    for index, (start_time, end_time, source_text) in enumerate(results, 1):
+        _check_cancel(cancel_event)
+        _status(
+            status,
+            0.70 + (index - 1) / len(results) * 0.28,
+            f"한국어 번역 중 ({index}/{len(results)})",
+        )
+        translated = ""
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                translated = _clean_translation(
+                    _call_translation(
+                        translator,
+                        source_text,
+                        timeout=translation_timeout,
+                        cancel_event=cancel_event,
+                    )
+                )
+                if not translated:
+                    raise RuntimeError("빈 번역 결과")
+                break
+            except SubtitleCancelledError:
+                raise
+            except Exception as exc:
+                last_error = exc
+                if attempt == 0:
+                    time.sleep(0.2)
+        if not translated:
+            failures += 1
+            translated = f"[번역 실패] {source_text}"
+            if log:
+                log(f"번역 실패: {last_error}")
+        elif log:
+            log(f"KO  {translated}")
+        entries.append(
+            SubtitleEntry(
+                start_time=start_time,
+                end_time=end_time,
+                korean=translated,
+            )
+        )
+
+    _check_cancel(cancel_event)
+    count = write_srt_atomic(entries, destination)
+    if not failures:
+        source_destination.unlink(missing_ok=True)
+    _status(status, 1.0, f"완료: 한국어 자막 {count}개를 저장했습니다.")
+    return SubtitleProcessSummary(
+        output_path=destination,
+        media_duration=media_duration,
+        vad_intervals=vad_intervals,
+        recognized=len(results),
+        translated=count - failures,
+        translation_failures=failures,
+        elapsed=time.perf_counter() - started,
+        source_language=source_language,
+    )
+
+
 def process_video(
     input_path: str | Path,
     output_path: str | Path,
@@ -554,17 +713,12 @@ def process_video(
     vad_preset = normalize_preset(vad_preset)
     source_language = normalize_source_language(source_language)
     language_label = SOURCE_LANGUAGES[source_language]
-    source = Path(input_path).expanduser().resolve()
-    destination = Path(output_path).expanduser().resolve()
-    source_destination = subtitle_path_for_language(destination, source_language)
-    if translate_to_korean and source_destination == destination:
-        raise ValueError(f"한국어 자막은 .{source_language}.srt와 다른 경로에 저장해 주세요.")
-    if not translate_to_korean:
-        destination = source_destination
-    if not source.is_file():
-        raise FileNotFoundError(f"영상 파일이 없습니다: {source}")
-    if source in {destination, source_destination}:
-        raise ValueError("입력 영상과 출력 SRT 경로가 같습니다.")
+    source, destination, source_destination = _resolve_subtitle_paths(
+        input_path,
+        output_path,
+        source_language=source_language,
+        translate_to_korean=translate_to_korean,
+    )
 
     selected_model = normalize_stt_model(stt_model or _default_model_key(), source_language)
     model_name = _model_label(selected_model)
@@ -670,105 +824,21 @@ def process_video(
                 del recognizer
             # Persist the complete recognition result before cancellation or
             # any translation request can discard the only reusable transcript.
-            source_count = write_srt_atomic(
-                (SubtitleEntry(start, end, text) for start, end, text in results),
-                source_destination,
-            )
-            if log:
-                for start_time, end_time, text in results:
-                    log(f"[{start_time:.3f}–{end_time:.3f}] {source_language.upper()}  {text}")
-                log(f"{language_label} 자막 저장: {source_destination}")
-            if not translate_to_korean:
-                _status(status, 1.0, f"완료: {language_label} 자막 {source_count}개를 저장했습니다.")
-                return SubtitleProcessSummary(
-                    output_path=source_destination,
-                    media_duration=media.duration,
-                    vad_intervals=interval_count,
-                    recognized=len(results),
-                    translated=0,
-                    translation_failures=0,
-                    elapsed=time.perf_counter() - started,
-                    source_language=source_language,
-                )
-            if not results:
-                count = write_srt_atomic([], destination)
-                source_destination.unlink(missing_ok=True)
-                _status(status, 1.0, "인식된 음성이 없어 빈 SRT를 저장했습니다.")
-                return SubtitleProcessSummary(
-                    output_path=destination,
-                    media_duration=media.duration,
-                    vad_intervals=interval_count,
-                    recognized=0,
-                    translated=count,
-                    translation_failures=0,
-                    elapsed=time.perf_counter() - started,
-                    source_language=source_language,
-                )
-
-            translator = _translation_callable(translate=translate, translation_url=translation_url,
-                                               source_language=source_language)
-            if translator is None:
-                raise RuntimeError("HYTrans가 준비되지 않았습니다. HYTrans를 먼저 실행해 주세요.")
-            _status(status, 0.66, "HYTrans로 한국어 번역을 시작합니다.")
-            entries: list[SubtitleEntry] = []
-            failures = 0
-            for index, (start_time, end_time, source_text) in enumerate(results, 1):
-                _check_cancel(cancel_event)
-                _status(
-                    status,
-                    0.70 + (index - 1) / len(results) * 0.28,
-                    f"한국어 번역 중 ({index}/{len(results)})",
-                )
-                translated = ""
-                last_error: Exception | None = None
-                for attempt in range(2):
-                    try:
-                        translated = _clean_translation(
-                            _call_translation(
-                                translator,
-                                source_text,
-                                timeout=translation_timeout,
-                                cancel_event=cancel_event,
-                            )
-                        )
-                        if not translated:
-                            raise RuntimeError("빈 번역 결과")
-                        break
-                    except SubtitleCancelledError:
-                        raise
-                    except Exception as exc:
-                        last_error = exc
-                        if attempt == 0:
-                            time.sleep(0.2)
-                if not translated:
-                    failures += 1
-                    translated = f"[번역 실패] {source_text}"
-                    if log:
-                        log(f"번역 실패: {last_error}")
-                elif log:
-                    log(f"KO  {translated}")
-                entries.append(
-                    SubtitleEntry(
-                        start_time=start_time,
-                        end_time=end_time,
-                        korean=translated,
-                    )
-                )
-
-            _check_cancel(cancel_event)
-            count = write_srt_atomic(entries, destination)
-            if not failures:
-                source_destination.unlink(missing_ok=True)
-            _status(status, 1.0, f"완료: 한국어 자막 {count}개를 저장했습니다.")
-            return SubtitleProcessSummary(
-                output_path=destination,
+            return publish_subtitle_results(
+                results,
+                destination=destination,
+                source_destination=source_destination,
+                source_language=source_language,
                 media_duration=media.duration,
                 vad_intervals=interval_count,
-                recognized=len(results),
-                translated=count - failures,
-                translation_failures=failures,
-                elapsed=time.perf_counter() - started,
-                source_language=source_language,
+                started=started,
+                translate=translate,
+                translation_url=translation_url,
+                translate_to_korean=translate_to_korean,
+                translation_timeout=translation_timeout,
+                status=status,
+                log=log,
+                cancel_event=cancel_event,
             )
         finally:
             if isinstance(audio, np.memmap):

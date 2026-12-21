@@ -32,6 +32,10 @@ from companion_http import urlopen
 from hytrans.model_files import get_model_profile
 from hytrans.api_settings import BACKEND_LABELS, load_api_settings, normalize_backend
 from meki_subtitle_paths import shared_stt_model_root
+from meki_hardsub_pipeline import (
+    HARDSUB_WINDOWS_OCR_MESSAGE,
+    process_hardsub_video,
+)
 from meki_subtitle_pipeline import (
     SubtitleCancelledError,
     SubtitleProcessSummary,
@@ -39,8 +43,16 @@ from meki_subtitle_pipeline import (
     process_video,
     translate_via_hytrans,
 )
+from mekicopy_settings import normalize_hardsub_bottom_percent
 from mekicopy_theme import RoundedButton, configure_window_theme, make_font, messagebox
-from source_languages import DEFAULT_SOURCE_LANGUAGE, SOURCE_LANGUAGES, normalize_source_language
+from source_languages import (
+    DEFAULT_OCR_ENGINE,
+    DEFAULT_SOURCE_LANGUAGE,
+    OCR_ENGINES,
+    SOURCE_LANGUAGES,
+    normalize_source_language,
+    supports_hardsub_ocr,
+)
 
 
 VIDEO_FILTER = "영상 파일 (*.mp4 *.mkv *.webm *.avi *.mov *.m4v *.ts *.mts *.m2ts *.wmv);;모든 파일 (*)"
@@ -67,12 +79,23 @@ class MekiSubtitleWindow(QDialog):
         hytrans_url: Callable[[], str],
         start_hytrans: Callable[[], bool | None],
         on_destroy: Callable[[], None] | None = None,
+        hardsub: bool = False,
     ) -> None:
         super().__init__(parent)
         self._settings = settings
         self._hytrans_url = hytrans_url
         self._start_hytrans = start_hytrans
         self._on_destroy_callback = on_destroy
+        self._hardsub = bool(hardsub)
+        self._initial_skip_translation = bool(
+            getattr(settings, "hardsub_skip_translation", False) if self._hardsub else False
+        )
+        # The idle window only adopts a changed hardsub translation default;
+        # a user's per-job checkbox choice is otherwise preserved.  The worker
+        # receives its own snapshot at _start so settings saves cannot change a
+        # running job's recognition conditions.
+        self._known_hardsub_skip_default = self._initial_skip_translation
+        self._pending_hardsub_skip_default: bool | None = None
         # Completion/error events must never be dropped.  Frequent status and
         # diagnostic log updates use bounded, coalesced handoff buffers below
         # so a long video cannot retain an unbounded UI backlog.
@@ -87,17 +110,83 @@ class MekiSubtitleWindow(QDialog):
         self._output_was_edited = False
 
         self._wakeup = UiWakeup(self, self._poll_events)
-        self.setWindowTitle("MekiSubtitle")
+        self._window_title = (
+            "MekiSubtitle · 하드서브 자막(Beta)" if self._hardsub else "MekiSubtitle"
+        )
+        self.setWindowTitle(self._window_title)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         configure_window_theme(self)
         apply_qt_icon(self)
         self._build_ui()
+        if self._hardsub:
+            self.skip_translation_check.setChecked(self._initial_skip_translation)
         self.refresh_settings(settings)
         self.setMinimumSize(self.minimumSizeHint())
         self.resize(720, 530)
 
     def _source_language(self) -> str:
         return normalize_source_language(getattr(self._settings, "source_language", DEFAULT_SOURCE_LANGUAGE))
+
+    def _is_hardsub(self) -> bool:
+        return bool(getattr(self, "_hardsub", False))
+
+    def _ocr_engine(self) -> str:
+        return str(
+            getattr(self._settings, "ocr_engine", DEFAULT_OCR_ENGINE) or ""
+        ).strip().lower()
+
+    def _hardsub_bottom_percent(self) -> int:
+        return normalize_hardsub_bottom_percent(
+            getattr(self._settings, "hardsub_bottom_percent", 15)
+        )
+
+    def _hardsub_supported(self) -> bool:
+        return supports_hardsub_ocr(self._ocr_engine(), self._source_language())
+
+    def _hardsub_error_message(self) -> str:
+        engine = self._ocr_engine()
+        language = self._source_language()
+        if engine == "windows":
+            return HARDSUB_WINDOWS_OCR_MESSAGE
+        engine_label = OCR_ENGINES.get(engine, engine or OCR_ENGINES[DEFAULT_OCR_ENGINE])
+        return (
+            f"{engine_label}에서는 {SOURCE_LANGUAGES[language]} 하드서브 자막을 인식할 수 없습니다. "
+            "설정에서 OCR 모델을 바꿔 주세요."
+        )
+
+    def _hardsub_summary_text(self) -> str:
+        language = self._source_language()
+        engine = self._ocr_engine()
+        if not self._hardsub_supported():
+            return self._hardsub_error_message()
+        return (
+            f"{OCR_ENGINES.get(engine, engine)} · {SOURCE_LANGUAGES[language]} · "
+            f"하단 {self._hardsub_bottom_percent()}% · 0.5초 간격"
+        )
+
+    def _refresh_hardsub_info(self) -> None:
+        if not self._is_hardsub():
+            return
+        label = getattr(self, "hardsub_info_label", None)
+        if label is not None:
+            label.setText(self._hardsub_summary_text())
+        self._refresh_start_enabled()
+
+    def _refresh_start_enabled(self) -> None:
+        if not self._is_hardsub():
+            return
+        button = getattr(self, "start_button", None)
+        if button is None:
+            return
+        button.setEnabled(self._hardsub_supported() and not self.is_running)
+
+    def _apply_pending_hardsub_default(self) -> None:
+        pending = getattr(self, "_pending_hardsub_skip_default", None)
+        if pending is None or not self._is_hardsub() or self.is_running:
+            return
+        self._pending_hardsub_skip_default = None
+        self._known_hardsub_skip_default = pending
+        self.skip_translation_check.setChecked(pending)
 
     def _refresh_translation_model_label(self) -> None:
         language = SOURCE_LANGUAGES[self._source_language()]
@@ -119,6 +208,21 @@ class MekiSubtitleWindow(QDialog):
 
         self._settings = settings
         self._refresh_translation_model_label()
+        if self._is_hardsub():
+            wanted_skip = bool(getattr(settings, "hardsub_skip_translation", False))
+            changed_default = wanted_skip != self._known_hardsub_skip_default
+            if self.is_running:
+                self._pending_hardsub_skip_default = (
+                    wanted_skip if changed_default else None
+                )
+                return
+            if changed_default:
+                self._pending_hardsub_skip_default = None
+                self._known_hardsub_skip_default = wanted_skip
+                self.skip_translation_check.setChecked(wanted_skip)
+            self._refresh_hardsub_info()
+            self._on_translation_changed(self.skip_translation_check.isChecked())
+            return
         if self.is_running:
             return
         language = self._source_language()
@@ -177,10 +281,22 @@ class MekiSubtitleWindow(QDialog):
         self.vad_preset_combo = QComboBox()
         self.vad_preset_combo.addItems(list(VAD_PRESETS))
         self.vad_preset_combo.setCurrentText("FAST")
-        vad_label = QLabel("VAD 프리셋")
-        vad_label.setBuddy(self.vad_preset_combo)
-        options_layout.addWidget(vad_label, 0, 2)
+        self.vad_preset_label = QLabel("VAD 프리셋")
+        self.vad_preset_label.setBuddy(self.vad_preset_combo)
+        options_layout.addWidget(self.vad_preset_label, 0, 2)
         options_layout.addWidget(self.vad_preset_combo, 0, 3)
+        self.hardsub_info_label = QLabel()
+        self.hardsub_info_label.setWordWrap(True)
+        self.hardsub_info_label.setTextFormat(Qt.TextFormat.PlainText)
+        options_layout.addWidget(self.hardsub_info_label, 0, 0, 1, 4)
+        for widget in (
+            self.stt_model_label,
+            self.stt_model_combo,
+            self.vad_preset_label,
+            self.vad_preset_combo,
+        ):
+            widget.setVisible(not self._hardsub)
+        self.hardsub_info_label.setVisible(self._hardsub)
 
         self.translation_model_label = QLabel()
         self.translation_model_label.setWordWrap(True)
@@ -231,7 +347,8 @@ class MekiSubtitleWindow(QDialog):
     def _on_translation_changed(self, skip_translation: bool) -> None:
         self._refresh_translation_model_label()
         language = self._source_language()
-        self.stt_model_label.setText(f"{SOURCE_LANGUAGES[language]} STT 모델")
+        if not self._is_hardsub():
+            self.stt_model_label.setText(f"{SOURCE_LANGUAGES[language]} STT 모델")
         result_language = SOURCE_LANGUAGES[language] if skip_translation else "한국어"
         self.start_button.setText(f"{result_language} SRT 만들기")
         current = self.output_entry.text().strip()
@@ -242,6 +359,7 @@ class MekiSubtitleWindow(QDialog):
             elif output.name.lower().endswith(tuple(f".{key}.srt" for key in SOURCE_LANGUAGES)):
                 output = subtitle_path_for_language(output, "ko")
             self.output_entry.setText(str(output))
+        self._refresh_start_enabled()
 
     def _set_default_output(self) -> None:
         source = self.input_entry.text().strip()
@@ -274,12 +392,19 @@ class MekiSubtitleWindow(QDialog):
         return self.stt_model_combo.currentData()
 
     def _set_running(self, running: bool) -> None:
-        for widget in (
+        widgets = [
             self.input_entry, self.output_entry, self.browse_input, self.browse_output,
-            self.skip_translation_check, self.stt_model_combo, self.vad_preset_combo, self.start_button,
-        ):
+            self.skip_translation_check, self.start_button,
+        ]
+        if not bool(getattr(self, "_hardsub", False)):
+            widgets.extend((self.stt_model_combo, self.vad_preset_combo))
+        for widget in widgets:
             widget.setEnabled(not running)
         self.cancel_button.setEnabled(running)
+        if not running:
+            if bool(getattr(self, "_hardsub", False)):
+                self._refresh_hardsub_info()
+            self._refresh_start_enabled()
 
     def _append_log(self, text: str) -> None:
         self._append_logs((text,))
@@ -320,6 +445,24 @@ class MekiSubtitleWindow(QDialog):
             ):
                 return
 
+        hardsub = bool(getattr(self, "_hardsub", False))
+        hardsub_options = None
+        if hardsub:
+            engine = self._ocr_engine()
+            if not supports_hardsub_ocr(engine, language):
+                messagebox.showerror(
+                    getattr(self, "_window_title", "MekiSubtitle"),
+                    self._hardsub_error_message(),
+                    parent=self,
+                )
+                return
+            hardsub_options = {
+                "ocr_engine": engine,
+                "bottom_percent": self._hardsub_bottom_percent(),
+                "source_language": language,
+                "translate_to_korean": translate_to_korean,
+            }
+
         wait_for_hytrans_before_stt = False
         if translate_to_korean:
             try:
@@ -337,19 +480,30 @@ class MekiSubtitleWindow(QDialog):
         self._set_running(True)
         self.open_folder_button.setEnabled(False)
         self.progress.setValue(0)
-        self.status_label.setText("자막 생성을 시작합니다.")
+        self.status_label.setText(
+            "하드서브 자막 인식을 시작합니다." if hardsub else "자막 생성을 시작합니다."
+        )
         with self._event_lock:
             self._latest_status = None
             self._pending_logs.clear()
             self._dropped_log_count = 0
         self.log_text.clear()
-        stt_model = self._selected_stt_key()
+        stt_model = "" if hardsub else self._selected_stt_key()
+        if hardsub:
+            worker_kwargs = {"source_language": language, "hardsub_options": hardsub_options}
+            worker_name = "MekiSubtitle-Hardsub-Job"
+        else:
+            worker_kwargs = {
+                "source_language": language,
+                "vad_preset": self.vad_preset_combo.currentText(),
+            }
+            worker_name = "MekiSubtitle-Job"
         self._worker = threading.Thread(
             target=self._run_job,
             args=(input_path, output_path, stt_model, "int8",
                   translate_to_korean, wait_for_hytrans_before_stt),
-            kwargs={"source_language": language, "vad_preset": self.vad_preset_combo.currentText()},
-            name="MekiSubtitle-Job",
+            kwargs=worker_kwargs,
+            name=worker_name,
             daemon=False,
         )
         try:
@@ -479,10 +633,24 @@ class MekiSubtitleWindow(QDialog):
         *,
         source_language: str = DEFAULT_SOURCE_LANGUAGE,
         vad_preset: str = "FAST",
+        hardsub_options: dict[str, Any] | None = None,
     ) -> None:
         try:
+            hardsub = hardsub_options is not None
+            if hardsub:
+                translate_to_korean = bool(
+                    hardsub_options.get("translate_to_korean", translate_to_korean)
+                )
+                source_language = normalize_source_language(
+                    hardsub_options.get("source_language", source_language)
+                )
             if translate_to_korean and wait_for_hytrans_before_stt:
-                self._emit_status(0.0, "번역 모델이 준비되면 음성 인식을 시작합니다.")
+                self._emit_status(
+                    0.0,
+                    "번역 모델이 준비되면 하드서브 자막 인식을 시작합니다."
+                    if hardsub
+                    else "번역 모델이 준비되면 음성 인식을 시작합니다.",
+                )
                 self._wait_for_hytrans_ready(progress_ratio=0.0)
             context_owner = f"subtitle:{uuid.uuid4().hex}"
 
@@ -490,20 +658,34 @@ class MekiSubtitleWindow(QDialog):
                 return self._translate(text, timeout=timeout, cancel_event=cancel_event,
                                        context_owner=context_owner, source_language=source_language)
 
-            summary = process_video(
-                input_path,
-                output_path,
-                stt_model=stt_model,
-                vad_preset=vad_preset,
-                precision=precision,
-                source_language=source_language,
-                translate=translate_cue if translate_to_korean else None,
-                translate_to_korean=translate_to_korean,
-                stt_model_root=shared_stt_model_root(),
-                status=self._emit_status,
-                log=self._emit_log,
-                cancel_event=self._cancel_event,
-            )
+            if hardsub:
+                summary = process_hardsub_video(
+                    input_path,
+                    output_path,
+                    ocr_engine=hardsub_options["ocr_engine"],
+                    bottom_percent=hardsub_options["bottom_percent"],
+                    source_language=source_language,
+                    translate=translate_cue if translate_to_korean else None,
+                    translate_to_korean=translate_to_korean,
+                    status=self._emit_status,
+                    log=self._emit_log,
+                    cancel_event=self._cancel_event,
+                )
+            else:
+                summary = process_video(
+                    input_path,
+                    output_path,
+                    stt_model=stt_model,
+                    vad_preset=vad_preset,
+                    precision=precision,
+                    source_language=source_language,
+                    translate=translate_cue if translate_to_korean else None,
+                    translate_to_korean=translate_to_korean,
+                    stt_model_root=shared_stt_model_root(),
+                    status=self._emit_status,
+                    log=self._emit_log,
+                    cancel_event=self._cancel_event,
+                )
             self._events.put(("done", summary))
         except SubtitleCancelledError as exc:
             self._events.put(("cancelled", str(exc)))
@@ -533,8 +715,12 @@ class MekiSubtitleWindow(QDialog):
             pass
 
     def _finish_success(self, summary: SubtitleProcessSummary) -> None:
+        # Capture the completed job's output mode before adopting any newer
+        # saved hardsub default for the now-idle window.
+        translated_output = not self.skip_translation_check.isChecked()
         self._worker = None
         self._set_running(False)
+        self._apply_pending_hardsub_default()
         self.progress.setValue(100)
         self.status_label.setText(
             f"완료: {summary.recognized}개 인식, {summary.translated}개 번역 "
@@ -554,7 +740,7 @@ class MekiSubtitleWindow(QDialog):
             return
         messagebox.showinfo(
             "MekiSubtitle",
-            f"{language if self.skip_translation_check.isChecked() else '한국어'} SRT를 저장했습니다."
+            f"{'한국어' if translated_output else language} SRT를 저장했습니다."
             f"\n\n{summary.output_path}{warning}",
             parent=self,
         )
@@ -562,6 +748,7 @@ class MekiSubtitleWindow(QDialog):
     def _finish_cancelled(self, message: str) -> None:
         self._worker = None
         self._set_running(False)
+        self._apply_pending_hardsub_default()
         self.status_label.setText(message)
         self._append_log(message)
         if self._closing:
@@ -570,6 +757,7 @@ class MekiSubtitleWindow(QDialog):
     def _finish_error(self, message: str, detail: str) -> None:
         self._worker = None
         self._set_running(False)
+        self._apply_pending_hardsub_default()
         self.status_label.setText(f"처리 실패: {message}")
         self._append_log(detail)
         if self._closing:
@@ -581,7 +769,10 @@ class MekiSubtitleWindow(QDialog):
         if self._worker and self._worker.is_alive():
             self._cancel_event.set()
             self.cancel_button.setEnabled(False)
-            self.status_label.setText("취소하고 있습니다. 저장된 일본어 SRT는 보존됩니다…")
+            language = SOURCE_LANGUAGES[self._source_language()]
+            self.status_label.setText(
+                f"취소하고 있습니다. 저장된 {language} SRT는 보존됩니다…"
+            )
 
     @property
     def is_running(self) -> bool:

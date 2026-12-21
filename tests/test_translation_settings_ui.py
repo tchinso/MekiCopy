@@ -15,7 +15,12 @@ import mekicopy_settings
 import mekicopy_settings_window as settings_ui
 from hytrans.api_settings import ApiSettings, BACKEND_LABELS
 from hytrans.model_files import PLAMO3_PROFILE
-from mekicopy_settings import AppSettings, load_settings, save_settings
+from mekicopy_settings import (
+    AppSettings,
+    load_settings,
+    normalize_hardsub_bottom_percent,
+    save_settings,
+)
 from mekicopy_theme import ensure_application
 
 
@@ -38,6 +43,74 @@ class TranslationSettingsPersistenceTests(unittest.TestCase):
                 settings = load_settings()
         self.assertEqual(settings.hytrans_backend, "hdtrans")
         self.assertEqual(settings.hytrans_model_id, "mt1.5")
+
+    def test_hardsub_settings_defaults_and_normalization(self) -> None:
+        defaults = AppSettings()
+        self.assertEqual(defaults.hardsub_bottom_percent, 15)
+        self.assertFalse(defaults.hardsub_skip_translation)
+        for raw, expected in (
+            (None, 15), ("abc", 15), ("12.5", 15), (True, 15), (float("nan"), 15),
+            (-5, 1), (0, 1), (1, 1), (15, 15), (50, 50), (100, 100), (101, 100), (9999, 100),
+        ):
+            with self.subTest(raw=raw):
+                self.assertEqual(normalize_hardsub_bottom_percent(raw), expected)
+
+    def test_hardsub_settings_round_trip_and_legacy_defaults(self) -> None:
+        written: dict[str, str] = {}
+
+        def write(filename: str, text: str) -> bool:
+            written[filename] = text
+            return True
+
+        with mock.patch.object(mekicopy_settings, "_write_state_text", side_effect=write):
+            self.assertTrue(save_settings(AppSettings(
+                hardsub_bottom_percent=50, hardsub_skip_translation=True,
+            )))
+        parser = configparser.ConfigParser()
+        parser.read_string(written["settings.cfg"])
+        self.assertEqual(parser.get("settings", "hardsub_bottom_percent"), "50")
+        self.assertEqual(parser.get("settings", "hardsub_skip_translation"), "true")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "settings.cfg"
+            path.write_text(written["settings.cfg"], encoding="utf-8")
+            with mock.patch.object(mekicopy_settings, "SETTINGS_FILE", str(path)):
+                loaded = load_settings()
+            self.assertEqual(loaded.hardsub_bottom_percent, 50)
+            self.assertTrue(loaded.hardsub_skip_translation)
+
+            path.write_text("[settings]\nocr_engine = meikiocr\n", encoding="utf-8")
+            with mock.patch.object(mekicopy_settings, "SETTINGS_FILE", str(path)):
+                legacy = load_settings()
+            self.assertEqual(legacy.hardsub_bottom_percent, 15)
+            self.assertFalse(legacy.hardsub_skip_translation)
+
+    def test_hardsub_settings_invalid_values_fall_back_and_clamp(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / "settings.cfg"
+            cases = (
+                ("hardsub_bottom_percent = abc\nhardsub_skip_translation = maybe\n", 15, False),
+                ("hardsub_bottom_percent = 0\n", 1, False),
+                ("hardsub_bottom_percent = 250\n", 100, False),
+                ("hardsub_bottom_percent = -5\n", 1, False),
+                ("hardsub_bottom_percent = 50.5\n", 15, False),
+                ("hardsub_bottom_percent = 50\nhardsub_skip_translation = true\n", 50, True),
+            )
+            for body, expected_percent, expected_skip in cases:
+                with self.subTest(body=body):
+                    path.write_text("[settings]\n" + body, encoding="utf-8")
+                    with mock.patch.object(mekicopy_settings, "SETTINGS_FILE", str(path)):
+                        loaded = load_settings()
+                    self.assertEqual(loaded.hardsub_bottom_percent, expected_percent)
+                    self.assertEqual(loaded.hardsub_skip_translation, expected_skip)
+
+        written: dict[str, str] = {}
+        with mock.patch.object(
+            mekicopy_settings, "_write_state_text",
+            side_effect=lambda filename, text: written.setdefault(filename, text) is not None,
+        ):
+            self.assertTrue(save_settings(AppSettings(hardsub_bottom_percent=999)))
+        self.assertIn("hardsub_bottom_percent = 100", written["settings.cfg"])
 
     def test_backend_is_persisted_and_invalid_values_fall_back(self) -> None:
         written: dict[str, str] = {}
@@ -139,6 +212,34 @@ class TranslationSettingsUiTests(unittest.TestCase):
         self.window.realtime_ocr_enabled.setChecked(False)
         self.window.global_hotkey_enabled.setChecked(False)
         self.assertFalse(self.window.global_hotkey_entry.isEnabled())
+
+    def test_hardsub_settings_controls_live_on_general_page_and_collect(self) -> None:
+        general = self.window.tabs.widget(0)
+        self.assertTrue(general.isAncestorOf(self.window.hardsub_bottom_percent))
+        self.assertTrue(general.isAncestorOf(self.window.hardsub_skip_translation))
+        self.assertEqual(self.window.hardsub_bottom_percent.text(), "15")
+        self.assertFalse(self.window.hardsub_skip_translation.isChecked())
+        self.window.hardsub_bottom_percent.setText("50")
+        self.window.hardsub_skip_translation.setChecked(True)
+        self.root.settings = self.window._collect_settings()
+        self.assertEqual(self.root.settings.hardsub_bottom_percent, 50)
+        self.assertTrue(self.root.settings.hardsub_skip_translation)
+        self.window.hardsub_bottom_percent.setText("+101")
+        with self.assertRaisesRegex(ValueError, "1부터 100"):
+            self.window._collect_settings()
+        self.window.hardsub_bottom_percent.clear()
+        with self.assertRaisesRegex(ValueError, "1부터 100"):
+            self.window._collect_settings()
+
+        self.window.hardsub_bottom_percent.setText("50")
+        reopened = settings_ui.SettingsWindow(self.root)
+        try:
+            self.assertEqual(reopened.hardsub_bottom_percent.text(), "50")
+            self.assertTrue(reopened.hardsub_skip_translation.isChecked())
+        finally:
+            reopened.reject()
+        self.assertEqual(self.window.ocr_engine.currentData(), "meikiocr")
+        self.assertIn("windows", [self.window.ocr_engine.itemData(index) for index in range(self.window.ocr_engine.count())])
 
     def test_realtime_help_preserves_usage_and_requirements(self) -> None:
         help_text = self.window.realtime_ocr_enabled.toolTip()

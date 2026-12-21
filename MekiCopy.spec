@@ -18,6 +18,7 @@ hiddenimports = [
     'audio_capture_core',
     'meki_subtitle_paths',
     'meki_subtitle_pipeline',
+    'meki_hardsub_pipeline',
     'meki_subtitle_window',
     'onnxruntime.capi.onnxruntime_pybind11_state',
 ]

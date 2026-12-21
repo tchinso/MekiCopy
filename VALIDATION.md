@@ -1,5 +1,27 @@
 # MekiCopy 검증
 
+## 2026-12-22 영상 하드서브 자막 번역(Beta)
+
+### 구현 요약
+- 작업 선택 맨 아래에 **영상 파일의 하드서브된 자막을 번역(Beta)** 메뉴와 전용 탭을 추가하고, 기존 MekiSubtitle 창을 `hardsub` 모드로 확장했다. 음성 모드와 하드서브 모드는 하나의 `subtitle_window` 소유권을 공유하며, 반대 모드로 들어갈 때 유휴 창은 닫고 새로 열며 실행 중이면 앞으로 가져와 안내한다.
+- 새 `meki_hardsub_pipeline.py`가 FFmpeg 한 프로세스로 영상을 디코딩해 0.5초(500ms) 간격으로 화면 하단을 P6 PPM으로 잘라 읽는다. `crop=...h=ceil(ih*P/100):y=ih-oh`로 1~100% 하단 범위를 적용하고, 회전 메타데이터는 FFmpeg 자동 회전을 따른다. OCR은 `mekicopy_ocr.recognize_image`를 통해 MeikiOCR·PP-OCRv6 small·medium만 사용하며 Windows OCR은 거부한다.
+- 인식 결과는 정확히 같은 연속 문자열만 병합한다. 새 문구는 직전 빈 샘플 시각(없으면 영상 시작)까지 소급하고, 다른 문구가 바로 바뀌면 이전 마지막 인식 시각과 새 첫 인식 시각의 중간에서 나눈다. 빈 샘플은 활성 자막을 그 시각에 닫고 다음 자막의 소급 한계로 남긴다. 빈 구간 사이의 같은 문구는 별도 자막이며 마지막 자막은 영상 끝에서 닫는다.
+- `meki_subtitle_pipeline`의 경로 검증과 인식 후 SRT 게시·번역 로직을 `_resolve_subtitle_paths`·`publish_subtitle_results`로 추출해 음성·OCR이 공유한다. 원문 SRT를 먼저 저장하고 모든 번역과 한국어 SRT 게시가 성공한 경우에만 원문을 삭제한다.
+- 설정 `하단 인식 범위 (%)`(기본 15, 1~100 정규화)와 `한국어로 번역하지 않음` 기본값을 추가했다. 하드서브 도구 창은 작업별로 이 선택을 바꿀 수 있으며, 설정 저장으로 기본값이 실제 바뀐 경우에만 유휴 창에 반영한다. 메인 창 높이/최소 높이는 390/382로 늘렸다.
+
+### 검증 결과
+- 영향 테스트: `tests.test_meki_hardsub_pipeline tests.test_meki_subtitle_pipeline tests.test_meki_subtitle_window tests.test_translation_settings_ui` **109개 통과**.
+- 전체 소스: `python -m unittest discover -s tests` **702개 통과, 4개 skipped**. Node worker 테스트 3파일 **23개 통과**. `mekicopy.py --self-test-ui`(격리 데이터 디렉터리) 종료 코드 0.
+- `tests/probe_hardsub.py --engine all`: **PASS**. 실제 FFmpeg/FFprobe로 합성 영상(무음)의 15/50/100% 픽셀 잘라내기 일치, 홀수 높이 181(15%→28행), 4fps 2.25초 영상 샘플 [0,500,1000,1500,2000]ms, 90도 회전 메타데이터(540x960→144행), 취소 후 FFmpeg 프로세스 종료를 확인했다. 실제 MeikiOCR(일본어)과 PP-OCRv6 small·medium(일본어·영어·중국어)가 각각 4개 cue와 시각(예: 0.5→1.75초 분할)을 일치시켰고, 원문 전용 경로의 번역 호출은 0회였다.
+- **실제 HYTrans 서버 번역은 사용하지 않았다.** probe의 번역은 결정적 대체 함수(`[KO] …`)로 검증했다. 실제 사용자 영상·실제 번역 서비스·장시간 영상은 미검증이다.
+
+### 최종 빌드 (소스 수정 반영)
+- 격리 출력 루트: `C:\Users\chuum\Documents\GitHub\MekiCopy\.release-staging\hardsub-68a256177d8e42cb81728faf788c0d1f`
+- Lite: 종료 코드 0, `smokeTested=true`, `skippedSmokeTests` 없음, ZIP 509,427,422 bytes, SHA-256 `76e062dd4e9bef17659109f73d1ebd4e7c48988539076fbacd67146f87489f90` (체크섬 파일과 일치). 전체 소스·Node·EXE 자체검사 포함.
+- Full: 종료 코드 0, `smokeTested=true`, `skippedSmokeTests` 없음, ZIP 6,013,959,621 bytes, SHA-256 `4ff2f3cbeba1207cdc433d883b827c73d840d1e06158fd3b762aca27ecb74370` (체크섬 파일과 일치). Lite 실행 파일을 `-ReuseLiteBuild`로 재사용했고 `verify-parity` 통과.
+- 두 manifest의 `sourceFingerprint`: `7495ebee05c82dcbb81ee5e18d4fd02951e72fa48b277026f156d7b491ec95b3`.
+- 빌드는 Windows PowerShell 5.1 실행 정책 때문에 별도 `powershell.exe -ExecutionPolicy Bypass -File` 자식 프로세스로 실행했으며 시스템 정책은 변경하지 않았다. Node는 DSH 번들 `node.exe`(v24.22.3)를 빌드 프로세스 PATH에만 추가했다. 기존 사용자 설정 파일과 이전 배포본은 변경하지 않았다.
+
 ## 2026-12-20 화면 전체 실시간 번역(Beta) — 위치별 다중 표시
 
 ### 구현 요약
