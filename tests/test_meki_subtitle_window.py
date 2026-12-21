@@ -16,6 +16,7 @@ from mekicopy_theme import ensure_application
 import mekicopy
 import meki_subtitle_window as subtitle_ui
 from meki_subtitle_pipeline import SubtitleCancelledError
+from mekicopy_settings import AppSettings
 from meki_subtitle_window import MekiSubtitleWindow
 
 
@@ -278,10 +279,25 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         self.assertTrue(window.hardsub_info_label.isVisibleTo(window))
         self.assertIn("PP-OCRv6 small", window.hardsub_info_label.text())
         self.assertIn("영어", window.hardsub_info_label.text())
-        self.assertIn("하단 50%", window.hardsub_info_label.text())
+        self.assertIn("0.5초 간격", window.hardsub_info_label.text())
+        self.assertNotIn("하단", window.hardsub_info_label.text())
+        self.assertTrue(window.hardsub_bottom_percent.isVisibleTo(window))
+        self.assertTrue(window.hardsub_bottom_percent_label.isVisibleTo(window))
+        self.assertEqual(window.hardsub_bottom_percent_label.text(), "하단 인식 범위 (%)")
+        self.assertEqual(window.hardsub_bottom_percent.minimum(), 1)
+        self.assertEqual(window.hardsub_bottom_percent.maximum(), 100)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 50)
+        self.assertFalse(window.hardsub_bottom_percent.keyboardTracking())
+        self.assertEqual(window.hardsub_bottom_percent.accessibleName(), "하단 인식 범위 (%)")
+        self.assertEqual(window.hardsub_bottom_percent_label.buddy(), window.hardsub_bottom_percent)
+        self.assertIn("50%는 화면 아래쪽 절반", window.hardsub_bottom_percent.toolTip())
+        self.assertFalse(self.window.hardsub_bottom_percent.isVisibleTo(self.window))
+        self.assertFalse(self.window.hardsub_bottom_percent_label.isVisibleTo(self.window))
         self.assertTrue(window.start_button.isEnabled())
         window.show()
         self.assertTrue(window.hardsub_info_label.isVisible())
+        self.assertTrue(window.hardsub_bottom_percent.isVisible())
+        self.assertTrue(window.hardsub_bottom_percent_label.isVisible())
         self.assertFalse(window.stt_model_combo.isVisible())
 
     def test_hardsub_window_disables_start_for_windows_ocr_and_unsupported_language(self) -> None:
@@ -301,6 +317,53 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         window.refresh_settings(AppSettings(ocr_engine="ppocr_v6_medium", source_language="zh"))
         self.assertTrue(window.start_button.isEnabled())
         self.assertIn("PP-OCRv6 medium", window.hardsub_info_label.text())
+        self.assertIn("0.5초 간격", window.hardsub_info_label.text())
+        self.assertNotIn("하단", window.hardsub_info_label.text())
+
+    def test_hardsub_range_widget_bounds_saved_values_and_sync_without_signals(self) -> None:
+        from mekicopy_settings import AppSettings
+        settings = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=15)
+        window = MekiSubtitleWindow(
+            self.root, settings=settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(window.deleteLater)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 15)
+        window.hardsub_bottom_percent.setValue(1)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 1)
+        window.hardsub_bottom_percent.setValue(100)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 100)
+        # Out-of-range requests are constrained by QSpinBox itself.
+        window.hardsub_bottom_percent.setValue(0)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 1)
+        window.hardsub_bottom_percent.setValue(101)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 100)
+        # A stored value is normalized when reflected and a blocked sync must
+        # not look like a user-edit signal to the owner window.
+        events: list[int] = []
+        window.hardsub_bottom_percent.valueChanged.connect(events.append)
+        window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=77))
+        self.assertEqual(window.hardsub_bottom_percent.value(), 77)
+        self.assertEqual(events, [])
+        window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=-5))
+        self.assertEqual(window.hardsub_bottom_percent.value(), 1)
+        window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=250))
+        self.assertEqual(window.hardsub_bottom_percent.value(), 100)
+        window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent="bad"))
+        self.assertEqual(window.hardsub_bottom_percent.value(), 15)
+        self.assertEqual(events, [])
+        # A running job keeps its widget and settings sync out of the job.
+        window.hardsub_bottom_percent.setValue(60)
+        events.clear()
+        window._worker = mock.Mock(is_alive=mock.Mock(return_value=True))
+        window.refresh_settings(AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=25))
+        self.assertEqual(window.hardsub_bottom_percent.value(), 60)
+        self.assertEqual(events, [])
+        window._worker = None
+        window._set_running(False)
+        self.assertEqual(window.hardsub_bottom_percent.value(), 25)
+        self.assertEqual(events, [])
 
     def test_hardsub_start_blocks_invalid_engine_before_hytrans_and_snapshots_options(self) -> None:
         from mekicopy_settings import AppSettings
@@ -315,6 +378,7 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         )
         self.addCleanup(window.deleteLater)
         self.assertTrue(window.skip_translation_check.isChecked())
+        self.assertEqual(window.hardsub_bottom_percent.value(), 50)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             source = root / "video.mp4"
@@ -325,6 +389,10 @@ class SubtitleOptionsUiTests(unittest.TestCase):
             self.assertIn("video.en.srt", window.output_entry.text())
             window.skip_translation_check.setChecked(False)
             self.assertIn("video.ko.srt", window.output_entry.text())
+            # Type a value without committing it: _start must commit the
+            # pending editor text instead of using the previously saved 50.
+            window.hardsub_bottom_percent.lineEdit().setText("35")
+            self.assertEqual(window.hardsub_bottom_percent.value(), 50)
             with mock.patch.object(subtitle_ui.threading, "Thread") as thread:
                 thread.return_value.is_alive.return_value = False
                 window._start()
@@ -333,17 +401,29 @@ class SubtitleOptionsUiTests(unittest.TestCase):
             self.assertEqual(args[4:], (True, False))
             options = thread.call_args.kwargs["kwargs"]["hardsub_options"]
             self.assertEqual(options, {
-                "ocr_engine": "ppocr_v6_small", "bottom_percent": 50,
+                "ocr_engine": "ppocr_v6_small", "bottom_percent": 35,
                 "source_language": "en", "translate_to_korean": True,
             })
             self.assertEqual(thread.call_args.kwargs["kwargs"]["source_language"], "en")
             self.assertNotIn("vad_preset", thread.call_args.kwargs["kwargs"])
+            self.assertEqual(window.hardsub_bottom_percent.value(), 35)
+            self.assertFalse(window.hardsub_bottom_percent.isEnabled())
+            self.assertEqual(settings.hardsub_bottom_percent, 50)
             settings.hardsub_bottom_percent = 100
             settings.ocr_engine = "windows"
-            self.assertEqual(options["bottom_percent"], 50)
+            self.assertEqual(options["bottom_percent"], 35)
             self.assertEqual(options["ocr_engine"], "ppocr_v6_small")
-
+            # While a job is running, saved-setting changes must not alter the
+            # snapshot or the disabled widget.
+            window._worker = mock.Mock(is_alive=mock.Mock(return_value=True))
+            window.refresh_settings(settings)
+            self.assertEqual(window.hardsub_bottom_percent.value(), 35)
+            self.assertFalse(window.hardsub_bottom_percent.isEnabled())
             window._worker = None
+            window._set_running(False)
+            self.assertEqual(window.hardsub_bottom_percent.value(), 100)
+            self.assertTrue(window.hardsub_bottom_percent.isEnabled())
+
             settings.ocr_engine = "windows"
             window.refresh_settings(settings)
             self.assertFalse(window.start_button.isEnabled())
@@ -379,6 +459,7 @@ class SubtitleOptionsUiTests(unittest.TestCase):
             source.touch()
             window.input_entry.setText(str(source))
             window.output_entry.setText(str(root / "video.ko.srt"))
+            window.hardsub_bottom_percent.setValue(65)
             with mock.patch.object(subtitle_ui.threading, "Thread") as thread:
                 thread.return_value.is_alive.return_value = False
                 window._start()
@@ -387,7 +468,8 @@ class SubtitleOptionsUiTests(unittest.TestCase):
             self.assertEqual(args[4:], (False, False))
             options = thread.call_args.kwargs["kwargs"]["hardsub_options"]
             self.assertFalse(options["translate_to_korean"])
-            self.assertEqual(options["bottom_percent"], 15)
+            self.assertEqual(options["bottom_percent"], 65)
+            self.assertEqual(settings.hardsub_bottom_percent, 15)
 
     def test_hardsub_default_applies_only_to_new_or_refreshed_idle_window(self) -> None:
         from mekicopy_settings import AppSettings
@@ -400,10 +482,13 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         self.addCleanup(window.deleteLater)
         self.assertFalse(window.skip_translation_check.isChecked())
         window.skip_translation_check.setChecked(True)
+        events: list[int] = []
+        window.hardsub_bottom_percent.valueChanged.connect(events.append)
         refreshed = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=50, hardsub_skip_translation=False)
         window.refresh_settings(refreshed)
         self.assertTrue(window.skip_translation_check.isChecked())
-        self.assertIn("하단 50%", window.hardsub_info_label.text())
+        self.assertEqual(window.hardsub_bottom_percent.value(), 50)
+        self.assertEqual(events, [])
         changed_default = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=50, hardsub_skip_translation=True)
         window.refresh_settings(changed_default)
         self.assertTrue(window.skip_translation_check.isChecked())
@@ -413,7 +498,8 @@ class SubtitleOptionsUiTests(unittest.TestCase):
         changing_only_percent = AppSettings(ocr_engine="meikiocr", hardsub_bottom_percent=70, hardsub_skip_translation=True)
         window.refresh_settings(changing_only_percent)
         self.assertFalse(window.skip_translation_check.isChecked())
-        self.assertIn("하단 70%", window.hardsub_info_label.text())
+        self.assertEqual(window.hardsub_bottom_percent.value(), 70)
+        self.assertEqual(events, [])
         window._worker = mock.Mock(is_alive=mock.Mock(return_value=True))
         window._pending_hardsub_skip_default = True
         captured: list[bool] = []
@@ -456,10 +542,15 @@ class SubtitleOptionsUiTests(unittest.TestCase):
 class SubtitleWindowOwnershipTests(unittest.TestCase):
     @staticmethod
     def _make_window(_parent, **kwargs):
+        percent_changed = mock.MagicMock()
+        percent_widget = SimpleNamespace(
+            valueChanged=SimpleNamespace(connect=percent_changed),
+        )
         window = SimpleNamespace(
             _hardsub=bool(kwargs.get("hardsub", False)),
             is_running=False,
             show=mock.Mock(),
+            hardsub_bottom_percent=percent_widget,
         )
 
         def close() -> None:
@@ -474,9 +565,10 @@ class SubtitleWindowOwnershipTests(unittest.TestCase):
     def _owner(window):
         return SimpleNamespace(
             subtitle_window=window,
-            settings=SimpleNamespace(),
+            settings=AppSettings(),
             _hytrans_base_url=lambda: "http://localhost:6996",
             _on_start_hytrans=mock.Mock(return_value=True),
+            _on_hardsub_bottom_percent_changed=mock.Mock(),
             _bring_forward=mock.Mock(),
         )
 
@@ -513,6 +605,21 @@ class SubtitleWindowOwnershipTests(unittest.TestCase):
         existing_hardsub.close.assert_called_once_with()
         self.assertFalse(window_cls.call_args.kwargs["hardsub"])
 
+    def test_range_signal_is_connected_only_for_newly_created_hardsub_window(self) -> None:
+        owner = self._owner(None)
+        self._open(owner, hardsub=True)
+        created_hardsub = owner.subtitle_window
+        created_hardsub.hardsub_bottom_percent.valueChanged.connect.assert_called_once_with(
+            owner._on_hardsub_bottom_percent_changed
+        )
+        self._open(owner, hardsub=True)
+        created_hardsub.hardsub_bottom_percent.valueChanged.connect.assert_called_once()
+
+        owner = self._owner(None)
+        self._open(owner, hardsub=False)
+        created_speech = owner.subtitle_window
+        created_speech.hardsub_bottom_percent.valueChanged.connect.assert_not_called()
+
     def test_running_other_mode_is_forwarded_without_new_window_or_close(self) -> None:
         existing = SimpleNamespace(_hardsub=False, is_running=True, close=mock.Mock())
         owner = self._owner(existing)
@@ -526,6 +633,88 @@ class SubtitleWindowOwnershipTests(unittest.TestCase):
         owner._bring_forward.assert_called_once_with(existing)
         showinfo.assert_called_once()
         self.assertIs(owner.subtitle_window, existing)
+
+
+class HardsubRangeOwnerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.application = ensure_application()
+        self.root = QWidget()
+        self.addCleanup(self.root.deleteLater)
+        self.start_hytrans = mock.Mock(return_value=True)
+        self.settings = AppSettings(ocr_engine="ppocr_v6_small", source_language="en", hardsub_bottom_percent=15)
+        self.window = MekiSubtitleWindow(
+            self.root, settings=self.settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(self.window.deleteLater)
+
+    @staticmethod
+    def _owner(settings):
+        owner = SimpleNamespace(
+            settings=settings,
+            _refresh_hardsub_ui=mock.Mock(),
+        )
+        owner._hardsub_available = lambda value: mekicopy.MainWindow._hardsub_available(owner, value)
+        return owner
+
+    def test_value_change_updates_shared_settings_and_main_status(self) -> None:
+        owner = self._owner(self.settings)
+        self.window.hardsub_bottom_percent.valueChanged.connect(
+            lambda value: mekicopy.MainWindow._on_hardsub_bottom_percent_changed(owner, value)
+        )
+        self.window.hardsub_bottom_percent.setValue(50)
+        self.assertEqual(self.settings.hardsub_bottom_percent, 50)
+        owner._refresh_hardsub_ui.assert_called_once_with()
+        status = mekicopy.MainWindow._hardsub_status_text(owner, self.settings)
+        self.assertIn("하단 50%", status)
+
+    def test_same_or_out_of_range_values_are_normalized_and_debounced(self) -> None:
+        owner = self._owner(self.settings)
+        handler = lambda value: mekicopy.MainWindow._on_hardsub_bottom_percent_changed(owner, value)
+        mekicopy.MainWindow._on_hardsub_bottom_percent_changed(owner, 15)
+        owner._refresh_hardsub_ui.assert_not_called()
+        mekicopy.MainWindow._on_hardsub_bottom_percent_changed(owner, 150)
+        mekicopy.MainWindow._on_hardsub_bottom_percent_changed(owner, 100)
+        self.assertEqual(self.settings.hardsub_bottom_percent, 100)
+        owner._refresh_hardsub_ui.assert_called_once()
+        self.window.hardsub_bottom_percent.setValue(1)
+        self.window.hardsub_bottom_percent.valueChanged.connect(handler)
+        # A blocked settings refresh must not write back through the handler.
+        # apply_settings swaps the owner's settings object before refreshing.
+        owner._refresh_hardsub_ui.reset_mock()
+        replacement = AppSettings(
+            ocr_engine="ppocr_v6_small", source_language="en", hardsub_bottom_percent=30,
+        )
+        owner.settings = replacement
+        self.window.refresh_settings(replacement)
+        self.assertEqual(self.window.hardsub_bottom_percent.value(), 30)
+        self.assertEqual(replacement.hardsub_bottom_percent, 30)
+        owner._refresh_hardsub_ui.assert_not_called()
+        # Subsequent edits follow the new settings object.
+        self.window.hardsub_bottom_percent.setValue(45)
+        self.assertEqual(owner.settings.hardsub_bottom_percent, 45)
+        self.assertEqual(self.settings.hardsub_bottom_percent, 100)
+        owner._refresh_hardsub_ui.assert_called_once_with()
+
+    def test_reopening_hardsub_tool_keeps_tool_changed_range(self) -> None:
+        self.window.hardsub_bottom_percent.setValue(80)
+        owner = self._owner(self.settings)
+        mekicopy.MainWindow._on_hardsub_bottom_percent_changed(owner, 80)
+        reopened = MekiSubtitleWindow(
+            self.root, settings=self.settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+            hardsub=True,
+        )
+        self.addCleanup(reopened.deleteLater)
+        self.assertEqual(reopened.hardsub_bottom_percent.value(), 80)
+        speech = MekiSubtitleWindow(
+            self.root, settings=self.settings,
+            hytrans_url=lambda: "http://localhost:6996", start_hytrans=self.start_hytrans,
+        )
+        self.addCleanup(speech.deleteLater)
+        self.assertFalse(speech.hardsub_bottom_percent.isVisibleTo(speech))
+        self.assertIn("하단 80%", mekicopy.MainWindow._hardsub_status_text(owner, self.settings))
 
 
 if __name__ == "__main__":

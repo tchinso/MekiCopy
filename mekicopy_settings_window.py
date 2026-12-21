@@ -47,7 +47,6 @@ from mekicopy_settings import (
     _geometry_size,
     _normalize_font_name,
     load_detached_geometry,
-    normalize_hardsub_bottom_percent,
 )
 from mekicopy_theme import ACCENT_INK, BG, BORDER, DISABLED_FG, RoundedButton, configure_window_theme
 from service_ports import validate_unique_ports
@@ -506,17 +505,6 @@ class SettingsWindow(QDialog):
         self.ocr_engine.currentIndexChanged.connect(self._update_ocr_help)
 
         hardsub_section = _section(page, "하드서브 자막(Beta)")
-        hardsub_form = _form(hardsub_section)
-        self.hardsub_bottom_percent = _number_field(
-            hardsub_form,
-            "하단 인식 범위 (%)",
-            normalize_hardsub_bottom_percent(settings.hardsub_bottom_percent),
-            1,
-            100,
-        )
-        self.hardsub_bottom_percent.setToolTip(
-            "영상 화면의 아래쪽에서 이 비율만큼만 인식합니다. 기본 15%이며, 50%는 화면 아래쪽 절반입니다."
-        )
         self.hardsub_skip_translation = _checkbox(
             hardsub_section,
             "한국어로 번역하지 않음",
@@ -740,7 +728,6 @@ class SettingsWindow(QDialog):
             realtime_ocr_interval=normalize_interval(self.realtime_ocr_interval.currentText()),
             source_language=self.source_language.currentData(),
             ocr_engine=self.ocr_engine.currentData(),
-            hardsub_bottom_percent=self.hardsub_bottom_percent.value(),
             hardsub_skip_translation=self.hardsub_skip_translation.isChecked(),
             hytrans_backend=backend,
             hytrans_model_id=model.key,

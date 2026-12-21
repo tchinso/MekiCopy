@@ -16,11 +16,12 @@ import time
 import traceback
 import uuid
 from pathlib import Path
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QFileDialog, QGridLayout, QGroupBox,
-    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QVBoxLayout, QWidget,
+    QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QProgressBar, QSpinBox,
+    QVBoxLayout, QWidget,
 )
 
 from app_identity import apply_qt_icon
@@ -161,8 +162,17 @@ class MekiSubtitleWindow(QDialog):
             return self._hardsub_error_message()
         return (
             f"{OCR_ENGINES.get(engine, engine)} · {SOURCE_LANGUAGES[language]} · "
-            f"하단 {self._hardsub_bottom_percent()}% · 0.5초 간격"
+            "0.5초 간격"
         )
+
+    def _sync_hardsub_bottom_percent(self) -> None:
+        """Reflect the saved recognition range without emitting valueChanged."""
+
+        widget = getattr(self, "hardsub_bottom_percent", None)
+        if widget is None:
+            return
+        with QSignalBlocker(widget):
+            widget.setValue(self._hardsub_bottom_percent())
 
     def _refresh_hardsub_info(self) -> None:
         if not self._is_hardsub():
@@ -220,6 +230,7 @@ class MekiSubtitleWindow(QDialog):
                 self._pending_hardsub_skip_default = None
                 self._known_hardsub_skip_default = wanted_skip
                 self.skip_translation_check.setChecked(wanted_skip)
+            self._sync_hardsub_bottom_percent()
             self._refresh_hardsub_info()
             self._on_translation_changed(self.skip_translation_check.isChecked())
             return
@@ -288,7 +299,18 @@ class MekiSubtitleWindow(QDialog):
         self.hardsub_info_label = QLabel()
         self.hardsub_info_label.setWordWrap(True)
         self.hardsub_info_label.setTextFormat(Qt.TextFormat.PlainText)
-        options_layout.addWidget(self.hardsub_info_label, 0, 0, 1, 4)
+        options_layout.addWidget(self.hardsub_info_label, 0, 0, 1, 2)
+        self.hardsub_bottom_percent_label = QLabel("하단 인식 범위 (%)")
+        self.hardsub_bottom_percent = QSpinBox()
+        self.hardsub_bottom_percent.setRange(1, 100)
+        self.hardsub_bottom_percent.setKeyboardTracking(False)
+        self.hardsub_bottom_percent.setAccessibleName("하단 인식 범위 (%)")
+        self.hardsub_bottom_percent.setToolTip(
+            "영상 화면의 아래쪽에서 이 비율만큼만 인식합니다. 기본 15%이며, 50%는 화면 아래쪽 절반입니다."
+        )
+        self.hardsub_bottom_percent_label.setBuddy(self.hardsub_bottom_percent)
+        options_layout.addWidget(self.hardsub_bottom_percent_label, 0, 2)
+        options_layout.addWidget(self.hardsub_bottom_percent, 0, 3)
         for widget in (
             self.stt_model_label,
             self.stt_model_combo,
@@ -296,7 +318,12 @@ class MekiSubtitleWindow(QDialog):
             self.vad_preset_combo,
         ):
             widget.setVisible(not self._hardsub)
-        self.hardsub_info_label.setVisible(self._hardsub)
+        for widget in (
+            self.hardsub_info_label,
+            self.hardsub_bottom_percent_label,
+            self.hardsub_bottom_percent,
+        ):
+            widget.setVisible(self._hardsub)
 
         self.translation_model_label = QLabel()
         self.translation_model_label.setWordWrap(True)
@@ -396,13 +423,17 @@ class MekiSubtitleWindow(QDialog):
             self.input_entry, self.output_entry, self.browse_input, self.browse_output,
             self.skip_translation_check, self.start_button,
         ]
-        if not bool(getattr(self, "_hardsub", False)):
+        hardsub = bool(getattr(self, "_hardsub", False))
+        if hardsub:
+            widgets.append(self.hardsub_bottom_percent)
+        else:
             widgets.extend((self.stt_model_combo, self.vad_preset_combo))
         for widget in widgets:
             widget.setEnabled(not running)
         self.cancel_button.setEnabled(running)
         if not running:
-            if bool(getattr(self, "_hardsub", False)):
+            if hardsub:
+                self._sync_hardsub_bottom_percent()
                 self._refresh_hardsub_info()
             self._refresh_start_enabled()
 
@@ -456,9 +487,10 @@ class MekiSubtitleWindow(QDialog):
                     parent=self,
                 )
                 return
+            self.hardsub_bottom_percent.interpretText()
             hardsub_options = {
                 "ocr_engine": engine,
-                "bottom_percent": self._hardsub_bottom_percent(),
+                "bottom_percent": self.hardsub_bottom_percent.value(),
                 "source_language": language,
                 "translate_to_korean": translate_to_korean,
             }

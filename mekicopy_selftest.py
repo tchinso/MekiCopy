@@ -264,8 +264,21 @@ def _ensure_hardsub_selftest_checks(app: Any, window_size: tuple[int, int]) -> N
             raise RuntimeError("PP-OCR English must enable the hardsub tool button")
         if "15%" not in app.hardsub_status_label.text():
             raise RuntimeError("hardsub status does not show the default bottom range")
-        settings.hardsub_bottom_percent = 50
-        app._refresh_hardsub_ui()
+        app._on_open_hardsub_subtitle()
+        ensure_application().processEvents()
+        tool = app.subtitle_window
+        if tool is None or not getattr(tool, "_hardsub", False) or not tool.isVisible():
+            raise RuntimeError("hardsub tool did not open from its workflow page")
+        if not tool.hardsub_bottom_percent.isVisible():
+            raise RuntimeError("hardsub tool range input is not visible")
+        if tool.hardsub_bottom_percent.value() != 15:
+            raise RuntimeError(
+                f"hardsub tool range input is {tool.hardsub_bottom_percent.value()}, expected 15"
+            )
+        tool.hardsub_bottom_percent.setValue(50)
+        ensure_application().processEvents()
+        if settings.hardsub_bottom_percent != 50:
+            raise RuntimeError("hardsub tool range change was not stored in settings")
         if "50%" not in app.hardsub_status_label.text():
             raise RuntimeError("hardsub status does not show the updated bottom range")
 
@@ -282,6 +295,10 @@ def _ensure_hardsub_selftest_checks(app: Any, window_size: tuple[int, int]) -> N
         if app._workflow_mode is not None:
             raise RuntimeError("hardsub workflow could not return to the picker")
     finally:
+        tool = getattr(app, "subtitle_window", None)
+        if tool is not None:
+            tool.close()
+            ensure_application().processEvents()
         settings.ocr_engine, settings.source_language, settings.hardsub_bottom_percent, settings.hardsub_skip_translation = saved
         app._refresh_hardsub_ui()
 

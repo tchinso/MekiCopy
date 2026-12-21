@@ -215,26 +215,26 @@ class TranslationSettingsUiTests(unittest.TestCase):
 
     def test_hardsub_settings_controls_live_on_general_page_and_collect(self) -> None:
         general = self.window.tabs.widget(0)
-        self.assertTrue(general.isAncestorOf(self.window.hardsub_bottom_percent))
+        # The recognition range belongs to the hard-subtitle tool window now.
+        self.assertFalse(hasattr(self.window, "hardsub_bottom_percent"))
+        from PySide6.QtWidgets import QLabel
+        self.assertEqual(
+            [label.text() for label in general.findChildren(QLabel) if "하단 인식 범위" in label.text()],
+            [],
+        )
         self.assertTrue(general.isAncestorOf(self.window.hardsub_skip_translation))
-        self.assertEqual(self.window.hardsub_bottom_percent.text(), "15")
         self.assertFalse(self.window.hardsub_skip_translation.isChecked())
-        self.window.hardsub_bottom_percent.setText("50")
         self.window.hardsub_skip_translation.setChecked(True)
-        self.root.settings = self.window._collect_settings()
-        self.assertEqual(self.root.settings.hardsub_bottom_percent, 50)
-        self.assertTrue(self.root.settings.hardsub_skip_translation)
-        self.window.hardsub_bottom_percent.setText("+101")
-        with self.assertRaisesRegex(ValueError, "1부터 100"):
-            self.window._collect_settings()
-        self.window.hardsub_bottom_percent.clear()
-        with self.assertRaisesRegex(ValueError, "1부터 100"):
-            self.window._collect_settings()
-
-        self.window.hardsub_bottom_percent.setText("50")
+        # A range changed in the tool window after this dialog was built must
+        # survive seeing the skip-translation checkbox here.
+        self.root.settings.hardsub_bottom_percent = 50
+        collected = self.window._collect_settings()
+        self.assertEqual(collected.hardsub_bottom_percent, 50)
+        self.assertTrue(collected.hardsub_skip_translation)
+        self.root.settings = collected
         reopened = settings_ui.SettingsWindow(self.root)
         try:
-            self.assertEqual(reopened.hardsub_bottom_percent.text(), "50")
+            self.assertFalse(hasattr(reopened, "hardsub_bottom_percent"))
             self.assertTrue(reopened.hardsub_skip_translation.isChecked())
         finally:
             reopened.reject()

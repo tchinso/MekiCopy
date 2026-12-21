@@ -1285,8 +1285,19 @@ class MainWindow(TimerHost, QWidget):
             hardsub=hardsub,
         )
         self.subtitle_window = window
+        if hardsub:
+            window.hardsub_bottom_percent.valueChanged.connect(
+                self._on_hardsub_bottom_percent_changed
+            )
         _set_window_icon(window)
         window.show()
+
+    def _on_hardsub_bottom_percent_changed(self, value: int) -> None:
+        percent = normalize_hardsub_bottom_percent(value)
+        if self.settings.hardsub_bottom_percent == percent:
+            return
+        self.settings.hardsub_bottom_percent = percent
+        self._refresh_hardsub_ui()
 
     def _build_action_tab(self, frame: QFrame) -> None:
         self.detach_button = self._add_tab_button(frame, "", self._on_detach_ocr_button)
