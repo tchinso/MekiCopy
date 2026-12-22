@@ -615,7 +615,6 @@ class ScreenRealtimeController(QObject):
                 self._restart_for_geometry_change(geometry)
             return
         if message.get("ok") is True and self._snapshot_pending:
-            self._snapshot_pending = False
             self._send_snapshot()
 
     def _on_client_connection_changed(self, connected: bool) -> None:
@@ -843,8 +842,7 @@ class ScreenRealtimeController(QObject):
         self._capture_failures = 0
         self._cycle_running = False
         if self._snapshot_pending:
-            self._snapshot_pending = False
-            self._send_snapshot(force=True)
+            self._send_snapshot()
         self._start_next_translation()
         interval = self._session.interval if self._session is not None else 1.0
         self._schedule_cycle(interval)
@@ -856,8 +854,6 @@ class ScreenRealtimeController(QObject):
             return
         self._capture_failures = 0
         self._cycle_running = False
-        if self._snapshot_pending:
-            self._snapshot_pending = False
         self._apply_blocks(blocks, capture_region, snapshot_geometry.full_rect, snapshot_geometry)
         interval = self._session.interval if self._session is not None else 1.0
         self._schedule_cycle(interval)
@@ -969,7 +965,7 @@ class ScreenRealtimeController(QObject):
                     block.translation = cached
                     block.translation_state = "translated"
         self.blocksChanged.emit()
-        self._send_snapshot(force=True)
+        self._send_snapshot()
         self._start_next_translation()
 
     def _cache_key(self, text: str) -> tuple:
@@ -1037,11 +1033,16 @@ class ScreenRealtimeController(QObject):
             tuple((clip["device"], tuple(clip["rect"])) for clip in clips),
             (bounds.left, bounds.top, bounds.right, bounds.bottom),
         )
-        if not force and signature == self._last_snapshot_signature:
+        if (
+            not force
+            and not self._snapshot_pending
+            and signature == self._last_snapshot_signature
+        ):
             return
         if not items:
             self._client.clear()
             self._last_snapshot_signature = signature
+            self._snapshot_pending = False
             return
         seq = self._client.frame(
             [bounds.left, bounds.top, bounds.right, bounds.bottom], clips, items
@@ -1050,6 +1051,7 @@ class ScreenRealtimeController(QObject):
             self._snapshot_pending = True
             return
         self._last_snapshot_signature = signature
+        self._snapshot_pending = False
 
     def _pending_text_groups(self) -> dict[str, list[TrackedBlock]]:
         groups: dict[str, list[TrackedBlock]] = {}

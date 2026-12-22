@@ -408,17 +408,18 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
         self.start_ready()
         self.begin_cycle_to_capture()
         self.run_all_translations()
+        frames = len([r for r in self.client.records if r["kind"] == "frame"])
         self.client.frame_result = None
         self.controller._send_snapshot(force=True)
         self.assertTrue(self.controller._snapshot_pending)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames)
         self.client.frame_result = "auto"
-        self.client.ack("frame") if False else None
-        self.client.ack(record={"kind": "ping", "seq": 9000, "token": None}) if False else None
         self.client.acknowledged.emit({
             "type": "ack", "generation": 7, "seq": 2000, "forType": "ping",
             "forSeq": 1, "ok": True,
         })
         self.assertFalse(self.controller._snapshot_pending)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames + 1)
         self.assertEqual(self.client.records[-1]["kind"], "frame")
         self.assertEqual(len(self.client.records[-1]["items"]), 3)
 
@@ -497,6 +498,8 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
         self.run_all_translations()
         block = self.controller.blocks[0]
         self.assertEqual(block.translation, "T[これは長いテスト文章ですね]")
+        frames = len([r for r in self.client.records if r["kind"] == "frame"])
+        clears = len([r for r in self.client.records if r["kind"] == "clear"])
         self.recognized = [OcrLine("これは長いテスト文章ですね。", PixelRect(20, 20, 300, 60), 0)]
         self.manager.image = _frame(2)
         self.begin_cycle_to_capture()
@@ -507,6 +510,8 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.blocks[0].translation, "T[これは長いテスト文章ですね]")
         self.assertNotIn(TRANSLATE_TASK_KEY, self.runner.jobs)
         self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 1)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "clear"]), clears)
 
     def test_text_jitter_while_translation_pending_keeps_original_request_key(self):
         self.recognized = [OcrLine("これは長いテスト文章ですね", PixelRect(20, 20, 300, 60), 0)]
@@ -679,6 +684,57 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
         self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames + 1)
         self.assertNotIn(TRANSLATE_TASK_KEY, self.runner.jobs)
 
+    def test_failed_snapshot_is_retried_after_a_successful_ocr_cycle(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        frames = len([r for r in self.client.records if r["kind"] == "frame"])
+        translations = self.runner.submitted.count(TRANSLATE_TASK_KEY)
+        # Reach the OCR task of the second cycle, then fail a forced send so the
+        # resume acknowledgement cannot consume the retry first.
+        self.controller._cycle_timer.stop()
+        self.controller._cycle_scheduled = False
+        self.controller._begin_cycle()
+        self.client.ack(self.last("hide_for_capture"), status={"hidden": True})
+        self.manager.image = _frame(2)
+        self.runner.run(CAPTURE_TASK_KEY)
+        self.client.ack(self.last("resume_after_capture"), status={"hidden": False})
+        self.assertIn(OCR_TASK_KEY, self.runner.jobs)
+        self.client.frame_result = None
+        self.controller._send_snapshot(force=True)
+        self.assertTrue(self.controller._snapshot_pending)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames)
+        self.client.frame_result = "auto"
+        self.runner.run(OCR_TASK_KEY)
+        self.assertFalse(self.controller._snapshot_pending)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames + 1)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), translations)
+
+    def test_numeric_punctuation_changes_create_new_blocks_and_translations(self):
+        texts = ("1.5초", "15초", "-5도", "5도")
+        self.manager.image = _frame(1)
+        self.start_ready()
+        previous_id = None
+        for index, text in enumerate(texts, start=1):
+            if index > 1:
+                self.manager.image = _frame(index)
+            self.recognized = [OcrLine(text, PixelRect(20, 20, 300, 60), 0)]
+            self.begin_cycle_to_capture()
+            block = self.controller.blocks[0]
+            self.assertEqual(block.text, text)
+            self.assertNotEqual(block.id, previous_id)
+            self.assertIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+            self.run_all_translations()
+            self.assertEqual(block.translation, f"T[{text}]")
+            self.assertEqual(
+                {item["text"] for item in self.last("frame")["items"]},
+                {f"T[{text}]"},
+            )
+            previous_id = block.id
+        self.assertEqual(self.recognizer_calls, 4)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 4)
+
     def test_restart_forgets_previous_ocr_baseline(self):
         self.manager.image = _frame(1)
         self.start_ready()
@@ -737,15 +793,40 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
         context = self.controller._last_ocr_context
         self.assertIsNotNone(context)
         self.assertEqual(self.recognizer_calls, 1)
+        before_frames = len([r for r in self.client.records if r["kind"] == "frame"])
+        before_bounds = tuple(self.last("frame")["bounds"])
+        before_rects = {
+            item["id"]: tuple(item["rect"]) for item in self.last("frame")["items"]
+        }
+        before_blocks = [(block.id, block.text, block.translation) for block in self.controller.blocks]
         self.geometry = _geometry(left=60)
         self.controller._poll_geometry()
         self.assertEqual(self.controller._last_ocr_context, context)
         self.assertIsNotNone(self.controller._last_ocr_image)
+        self.assertEqual(len(self.controller.blocks), len(before_blocks))
+        self.assertEqual(
+            [(block.id, block.text, block.translation) for block in self.controller.blocks],
+            before_blocks,
+        )
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), before_frames + 1)
+        moved = self.last("frame")
+        self.assertEqual(
+            tuple(moved["bounds"]),
+            (before_bounds[0] + 60, before_bounds[1], before_bounds[2] + 60, before_bounds[3]),
+        )
+        moved_rects = {item["id"]: tuple(item["rect"]) for item in moved["items"]}
+        self.assertEqual(set(moved_rects), set(before_rects))
+        for block_id, rect in before_rects.items():
+            self.assertEqual(
+                moved_rects[block_id], (rect[0] + 60, rect[1], rect[2] + 60, rect[3]),
+            )
+        frames_after_move = len([r for r in self.client.records if r["kind"] == "frame"])
         self.begin_cycle_to_capture()
         self.assertEqual(self.recognizer_calls, 1)
         self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 3)
-        self.assertEqual(tuple(self.last("frame")["items"][0]["rect"])[0],
-                         tuple(tuple(item["rect"]) for item in self.last("frame")["items"])[0][0])
+        self.assertEqual(
+            len([r for r in self.client.records if r["kind"] == "frame"]), frames_after_move,
+        )
 
 
     def test_stop_sets_session_cancelled_event(self):

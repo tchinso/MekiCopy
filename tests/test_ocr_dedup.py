@@ -92,6 +92,37 @@ class TextSimilarityTests(unittest.TestCase):
         self.assertFalse(texts_similar("Room 101 is ready now", "Room 102 is ready now"))
         self.assertFalse(texts_similar("Score: 100 points", "Score: 10 points"))
 
+    def test_sign_and_decimal_point_changes_are_never_similar(self) -> None:
+        pairs = (
+            ("1.5초", "15초"),
+            ("-5도", "5도"),
+            ("+5도", "5도"),
+            ("-5도", "+5도"),
+            ("1.05", "105"),
+            ("1,5", "15"),
+            (".5", "5"),
+            ("Room 1.5 is ready now", "Room 15 is ready now"),
+            ("온도는 -5도입니다", "온도는 5도입니다"),
+            ("The reactor output stabilised at 1.5 kilowatts today",
+             "The reactor output stabilised at 15 kilowatts today"),
+            ("The forecast expects a low of -5 degrees in the valley",
+             "The forecast expects a low of 5 degrees in the valley"),
+        )
+        for left, right in pairs:
+            with self.subTest(left=left, right=right):
+                self.assertFalse(texts_similar(left, right))
+
+    def test_equivalent_numeric_notation_still_matches(self) -> None:
+        pairs = (
+            ("－５．５度", "-5.5度"),
+            ("−5도", "-5도"),
+            ("- 5도", "-5도"),
+            ("15초。", "15초"),
+        )
+        for left, right in pairs:
+            with self.subTest(left=left, right=right):
+                self.assertTrue(texts_similar(left, right))
+
     def test_short_phrases_changed_by_one_character_stay_different(self) -> None:
         self.assertFalse(texts_similar("はい", "いいえ"))
         self.assertFalse(texts_similar("你好吗", "你很好"))
@@ -118,6 +149,10 @@ class TextSimilarityTests(unittest.TestCase):
         self.assertEqual(comparison_key("100 + 5"), "100+5")
         self.assertEqual(comparison_key("$12 = ¥13"), "$12=¥13")
         self.assertEqual(comparison_key("A—B"), "ab")
+
+    def test_key_preserves_numeric_sign_and_decimal_point(self) -> None:
+        self.assertEqual(comparison_key("1.5초"), "1.5초")
+        self.assertEqual(comparison_key("-5도"), "-5도")
 
     def test_similarity_chain_is_bounded_by_first_reference(self) -> None:
         first = "The quick brown fox jumps over the lazy dog"

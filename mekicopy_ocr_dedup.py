@@ -28,7 +28,9 @@ FRAME_TILE_SIZE = 16
 TEXT_MINIMUM_KEY_LENGTH = 12
 TEXT_LENGTH_TOLERANCE = 0.06
 TEXT_SIMILARITY_LIMIT = 0.96
-_DIGITS = re.compile(r"\d+")
+# Numeric tokens keep sign, decimal point and separator so that "1.5" and
+# "15" or "-5" and "5" are never treated as the same recognized text.
+_NUMBER = re.compile(r"(?:[+-]\s*)?(?:\d+(?:[.,]\d+)*|\.\d+)")
 
 
 def frames_similar(previous: Image.Image | None, current: Image.Image) -> bool:
@@ -84,16 +86,51 @@ def frames_similar(previous: Image.Image | None, current: Image.Image) -> bool:
         return False
 
 
-def comparison_key(text: str) -> str:
-    """Return the comparison key: NFKC, case-folded, punctuation/space-free."""
+def _strip_non_numbers(segment: str) -> str:
+    """Drop whitespace and punctuation from a segment that holds no numbers."""
 
-    normalized = unicodedata.normalize("NFKC", str(text)).casefold()
     return "".join(
         character
-        for character in normalized
+        for character in segment
         if not character.isspace()
         and not unicodedata.category(character).startswith("P")
     )
+
+
+def _comparison_parts(text: str) -> tuple[str, tuple[str, ...]]:
+    """Return the comparison key and its ordered numeric tokens.
+
+    The text is NFKC normalized, case-folded and has the mathematical minus
+    sign folded onto ASCII '-'.  Outside numeric tokens whitespace and
+    punctuation are dropped; numeric tokens keep their sign, decimal point,
+    digit separators and leading zeros so a changed number never matches.
+    """
+
+    normalized = (
+        unicodedata.normalize("NFKC", str(text)).casefold().replace("\u2212", "-")
+    )
+    key_parts: list[str] = []
+    numbers: list[str] = []
+    position = 0
+    for match in _NUMBER.finditer(normalized):
+        key_parts.append(_strip_non_numbers(normalized[position:match.start()]))
+        token = "".join(
+            character for character in match.group(0) if not character.isspace()
+        )
+        numbers.append(token)
+        key_parts.append(token)
+        position = match.end()
+    key_parts.append(_strip_non_numbers(normalized[position:]))
+    return "".join(key_parts), tuple(numbers)
+
+
+def comparison_key(text: str) -> str:
+    """Return the comparison key: NFKC, case-folded, punctuation-free.
+
+    Numbers inside the key keep their sign, decimal point and separators.
+    """
+
+    return _comparison_parts(text)[0]
 
 
 def texts_similar(left: str, right: str) -> bool:
@@ -101,14 +138,14 @@ def texts_similar(left: str, right: str) -> bool:
 
     if left == right:
         return True
-    left_key = comparison_key(left)
-    right_key = comparison_key(right)
+    left_key, left_numbers = _comparison_parts(left)
+    right_key, right_numbers = _comparison_parts(right)
     if not left_key or not right_key:
+        return False
+    if left_numbers != right_numbers:
         return False
     if left_key == right_key:
         return True
-    if _DIGITS.findall(left_key) != _DIGITS.findall(right_key):
-        return False
     shorter = min(len(left_key), len(right_key))
     longer = max(len(left_key), len(right_key))
     if shorter < TEXT_MINIMUM_KEY_LENGTH:

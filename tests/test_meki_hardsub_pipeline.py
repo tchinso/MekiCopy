@@ -132,6 +132,18 @@ class HardsubMergeTests(unittest.TestCase):
             [(0.0, 0.25, "はい"), (0.25, 1.0, "いいえ")],
         )
 
+    def test_changed_sign_or_decimal_point_keeps_two_separate_cues(self) -> None:
+        pairs = (
+            ("1.5초", "15초"),
+            ("-5도", "5도"),
+        )
+        for first, second in pairs:
+            with self.subTest(first=first, second=second):
+                self.assertEqual(
+                    hardsub.merge_hardsub_samples([(0, first), (500, second)], 1000),
+                    [(0.0, 0.25, first), (0.25, 1.0, second)],
+                )
+
     def test_similarity_chain_does_not_glue_unrelated_final_phrase(self) -> None:
         samples = [
             (0, "The quick brown fox jumps over the lazy dog"),
