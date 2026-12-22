@@ -510,14 +510,28 @@ def _run_engine(app, engine: str, args):
             raise AssertionError("initial frame does not have four items")
         report_scenarios = {"1": {"blocks": 4, "lines": 5, "translationCalls": len(translator.calls)}}
 
-        # 2 static screen: no extra translation request over multiple OCR cycles.
+        # 2 static screen: nearly identical captures are filtered before OCR, so
+        # several comparison cycles pass with no extra OCR work or translation.
         static_calls = len(translator.calls)
         static_ocr = recognize_count[0]
-        _wait_until(app, lambda: recognize_count[0] >= static_ocr + 2, 15.0, "two static OCR cycles")
+        static_ocr_submits = runner.submits.get("screen-auto-ocr", 0)
+        _wait_until(
+            app,
+            lambda: (runner.submits.get("screen-auto-ocr", 0) >= static_ocr_submits + 2
+                     and not runner.is_running("screen-auto-ocr")),
+            15.0,
+            "two static comparison cycles",
+        )
         if len(translator.calls) != static_calls:
             raise AssertionError("static screen caused extra translation requests")
-        report_scenarios["2"] = {"ocrCycles": recognize_count[0] - static_ocr,
-                                 "translationCalls": 0}
+        extra_recognitions = recognize_count[0] - static_ocr
+        if extra_recognitions != 0:
+            raise AssertionError(f"static screen caused {extra_recognitions} extra OCR runs")
+        report_scenarios["2"] = {
+            "comparisonCycles": runner.submits.get("screen-auto-ocr", 0) - static_ocr_submits,
+            "ocrRuns": extra_recognitions,
+            "translationCalls": len(translator.calls) - static_calls,
+        }
 
         # 3 dialogue change only.
         calls_before = len(translator.calls)

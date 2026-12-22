@@ -15,6 +15,7 @@ import queue
 import subprocess
 import threading
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ from typing import Any, Callable, Iterable, Iterator
 
 from PIL import Image
 
+from mekicopy_ocr_dedup import frames_similar, texts_similar
 from meki_subtitle_paths import MediaTools, resolve_media_tools
 from meki_subtitle_pipeline import (
     DEFAULT_TRANSLATION_TIMEOUT_SECONDS,
@@ -430,9 +432,26 @@ def merge_hardsub_samples(
     cues: list[tuple[int, int, str]] = []
     last_end_ms = 0
     blank_sample_ms: int | None = None
-    active_text: str | None = None
+    active_reference: str | None = None
+    active_candidates: dict[str, int] = {}
     active_start_ms = 0
     active_last_seen_ms = 0
+
+    def display_quality(text: str) -> int:
+        return sum(
+            1
+            for character in text
+            if character.isspace() or unicodedata.category(character).startswith("P")
+        )
+
+    def representative_text() -> str:
+        return max(
+            active_candidates,
+            key=lambda candidate: (
+                active_candidates[candidate],
+                display_quality(candidate),
+            ),
+        )
 
     def close_cue(start_ms: int, end_ms: int, text: str) -> None:
         nonlocal last_end_ms
@@ -451,19 +470,22 @@ def merge_hardsub_samples(
             raise ValueError("하드서브 샘플 시각이 올바르지 않습니다.") from exc
         text = normalize_sample_text(raw_text)
         if not text:
-            if active_text is not None:
-                close_cue(active_start_ms, timestamp_ms, active_text)
-                active_text = None
+            if active_reference is not None:
+                close_cue(active_start_ms, timestamp_ms, representative_text())
+                active_reference = None
+                active_candidates.clear()
             blank_sample_ms = timestamp_ms
             continue
-        if active_text is not None and text == active_text:
+        if active_reference is not None and texts_similar(active_reference, text):
+            active_candidates[text] = active_candidates.get(text, 0) + 1
             active_last_seen_ms = max(active_last_seen_ms, timestamp_ms)
             continue
-        if active_text is not None:
+        if active_reference is not None:
             boundary_ms = (active_last_seen_ms + timestamp_ms) // 2
-            close_cue(active_start_ms, boundary_ms, active_text)
+            close_cue(active_start_ms, boundary_ms, representative_text())
             active_start_ms = max(last_end_ms, min(boundary_ms, limit_ms))
-            active_text = text
+            active_reference = text
+            active_candidates = {text: 1}
             active_last_seen_ms = timestamp_ms
             blank_sample_ms = None
             continue
@@ -471,13 +493,14 @@ def merge_hardsub_samples(
             start_ms = blank_sample_ms
         else:
             start_ms = last_end_ms
-        active_text = text
+        active_reference = text
+        active_candidates = {text: 1}
         active_start_ms = max(last_end_ms, min(start_ms, limit_ms))
         active_last_seen_ms = timestamp_ms
         blank_sample_ms = None
 
-    if active_text is not None:
-        close_cue(active_start_ms, limit_ms, active_text)
+    if active_reference is not None:
+        close_cue(active_start_ms, limit_ms, representative_text())
     return [(start / 1000.0, end / 1000.0, text) for start, end, text in cues]
 
 
@@ -546,21 +569,28 @@ def process_hardsub_video(
 
     def recognized_samples() -> Iterator[tuple[int, str]]:
         try:
+            previous_image: Image.Image | None = None
+            previous_text: str = ""
             for timestamp_ms, image in frames:
                 _check_cancel(cancel_event)
-                try:
-                    text = recognize_image(
-                        image,
-                        ocr_engine=engine,
-                        source_language=source_language,
-                        is_cancelled=cancel_event.is_set if cancel_event is not None else None,
-                    )
-                except OcrCancelledError as exc:
-                    raise SubtitleCancelledError("사용자가 자막 생성을 취소했습니다.") from exc
-                except OcrError as exc:
-                    raise RuntimeError(
-                        f"영상 {timestamp_ms / 1000.0:.1f}초 프레임의 하드서브 자막 인식에 실패했습니다: {exc}"
-                    ) from exc
+                if previous_image is not None and frames_similar(previous_image, image):
+                    text = previous_text
+                else:
+                    try:
+                        text = recognize_image(
+                            image,
+                            ocr_engine=engine,
+                            source_language=source_language,
+                            is_cancelled=cancel_event.is_set if cancel_event is not None else None,
+                        )
+                    except OcrCancelledError as exc:
+                        raise SubtitleCancelledError("사용자가 자막 생성을 취소했습니다.") from exc
+                    except OcrError as exc:
+                        raise RuntimeError(
+                            f"영상 {timestamp_ms / 1000.0:.1f}초 프레임의 하드서브 자막 인식에 실패했습니다: {exc}"
+                        ) from exc
+                    previous_image = image
+                    previous_text = text
                 del image
                 processed_ms = min(duration_ms, timestamp_ms + SAMPLE_INTERVAL_MS)
                 _status(

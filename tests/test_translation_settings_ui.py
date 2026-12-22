@@ -9,7 +9,7 @@ from unittest import mock
 
 from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QCheckBox, QLineEdit, QWidget
+from PySide6.QtWidgets import QCheckBox, QFrame, QLabel, QLineEdit, QWidget
 
 import mekicopy_settings
 import mekicopy_settings_window as settings_ui
@@ -213,21 +213,38 @@ class TranslationSettingsUiTests(unittest.TestCase):
         self.window.global_hotkey_enabled.setChecked(False)
         self.assertFalse(self.window.global_hotkey_entry.isEnabled())
 
-    def test_hardsub_settings_controls_live_on_general_page_and_collect(self) -> None:
+    def test_hardsub_section_is_gone_from_general_page(self) -> None:
         general = self.window.tabs.widget(0)
-        # The recognition range belongs to the hard-subtitle tool window now.
+        # Both hard-subtitle defaults belong to the hard-subtitle tool window.
         self.assertFalse(hasattr(self.window, "hardsub_bottom_percent"))
-        from PySide6.QtWidgets import QLabel
+        self.assertFalse(hasattr(self.window, "hardsub_skip_translation"))
+        self.assertEqual(
+            [
+                frame.accessibleName()
+                for frame in general.findChildren(QFrame)
+                if "하드서브" in (frame.accessibleName() or "")
+            ],
+            [],
+        )
+        self.assertEqual(
+            [label.text() for label in general.findChildren(QLabel) if "하드서브" in label.text()],
+            [],
+        )
         self.assertEqual(
             [label.text() for label in general.findChildren(QLabel) if "하단 인식 범위" in label.text()],
             [],
         )
-        self.assertTrue(general.isAncestorOf(self.window.hardsub_skip_translation))
-        self.assertFalse(self.window.hardsub_skip_translation.isChecked())
-        self.window.hardsub_skip_translation.setChecked(True)
-        # A range changed in the tool window after this dialog was built must
-        # survive seeing the skip-translation checkbox here.
+        self.assertEqual(
+            [
+                checkbox.text()
+                for checkbox in general.findChildren(QCheckBox)
+                if "한국어로 번역하지 않음" in checkbox.text() or "하드서브" in checkbox.text()
+            ],
+            [],
+        )
+        # Values owned by the tool window survive collecting and reopening this dialog.
         self.root.settings.hardsub_bottom_percent = 50
+        self.root.settings.hardsub_skip_translation = True
         collected = self.window._collect_settings()
         self.assertEqual(collected.hardsub_bottom_percent, 50)
         self.assertTrue(collected.hardsub_skip_translation)
@@ -235,9 +252,12 @@ class TranslationSettingsUiTests(unittest.TestCase):
         reopened = settings_ui.SettingsWindow(self.root)
         try:
             self.assertFalse(hasattr(reopened, "hardsub_bottom_percent"))
-            self.assertTrue(reopened.hardsub_skip_translation.isChecked())
+            self.assertFalse(hasattr(reopened, "hardsub_skip_translation"))
+            renumbered = reopened._collect_settings()
         finally:
             reopened.reject()
+        self.assertEqual(renumbered.hardsub_bottom_percent, 50)
+        self.assertTrue(renumbered.hardsub_skip_translation)
         self.assertEqual(self.window.ocr_engine.currentData(), "meikiocr")
         self.assertIn("windows", [self.window.ocr_engine.itemData(index) for index in range(self.window.ocr_engine.count())])
 

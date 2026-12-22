@@ -110,14 +110,19 @@ class FakeCaptureManager:
         self.calls = 0
         self.fail = None
         self.status = "ok"
+        self.image = None
+        self.strategy = "mss"
 
     def capture_region(self, region):
         self.calls += 1
         if self.fail is not None:
             raise self.fail
+        image = self.image
+        if image is None:
+            image = Image.new("RGB", (region.width, region.height), "white")
         result = _Result(
-            image=Image.new("RGB", (region.width, region.height), "white"),
-            strategy="mss",
+            image=image,
+            strategy=self.strategy,
             region=region,
         )
         result.status = self.status
@@ -161,6 +166,21 @@ def _pump_app(ms=30):
     while time.monotonic() < end:
         app.processEvents()
         time.sleep(0.002)
+
+
+def _frame(marker: int) -> Image.Image:
+    image = Image.new("RGB", (400, 300), "white")
+    if marker:
+        left = 20 + (marker % 4) * 80
+        top = 20 + (marker // 4 % 4) * 60
+        for x in range(left, left + 30):
+            for y in range(top, top + 30):
+                image.putpixel((x, y), (0, 0, 0))
+    return image
+
+
+def mock_translator_failing(text, **kwargs):
+    raise RuntimeError("translation failed")
 
 
 class ScreenRealtimeControllerTests(unittest.TestCase):
@@ -284,10 +304,12 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
 
     def test_changed_text_discards_pending_translation_and_moved_block_keeps_it(self):
         self.recognized = [OcrLine("最初の文章です", PixelRect(20, 20, 220, 60), 0)]
+        self.manager.image = _frame(1)
         self.start_ready()
         self.begin_cycle_to_capture()
         first_block_id = self.controller.blocks[0].id
         self.recognized = [OcrLine("変更後の文章です", PixelRect(20, 20, 220, 60), 0)]
+        self.manager.image = _frame(2)
         self.begin_cycle_to_capture()
         self.assertEqual([b.text for b in self.controller.blocks], ["変更後の文章です"])
         self.assertNotEqual(self.controller.blocks[0].id, first_block_id)
@@ -299,23 +321,28 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.blocks[0].translation, "T[変更後の文章です]")
         moved_id = self.controller.blocks[0].id
         self.recognized = [OcrLine("変更後の文章です", PixelRect(120, 120, 320, 160), 0)]
+        self.manager.image = _frame(3)
         self.begin_cycle_to_capture()
         self.assertEqual(self.controller.blocks[0].id, moved_id)
         self.assertEqual(self.controller.blocks[0].translation, "T[変更後の文章です]")
         self.assertEqual(tuple(self.last("frame")["items"][0]["rect"]), (120, 120, 320, 160))
         self.recognized = []
+        self.manager.image = _frame(4)
         self.begin_cycle_to_capture()
         self.assertEqual(self.controller.blocks, ())
         self.assertEqual(self.last("clear")["seq"], self.client._seq)
 
     def test_cached_translation_is_reused_when_same_text_reappears(self):
         self.recognized = [OcrLine("キャッシュされる文章", PixelRect(20, 20, 220, 60), 0)]
+        self.manager.image = _frame(1)
         self.start_ready()
         self.begin_cycle_to_capture()
         self.runner.run(TRANSLATE_TASK_KEY)
         self.recognized = []
+        self.manager.image = _frame(2)
         self.begin_cycle_to_capture()
         self.recognized = [OcrLine("キャッシュされる文章", PixelRect(20, 20, 220, 60), 0)]
+        self.manager.image = _frame(3)
         self.begin_cycle_to_capture()
         self.assertNotIn(TRANSLATE_TASK_KEY, self.runner.jobs)
         self.assertEqual(self.controller.blocks[0].translation, "T[キャッシュされる文章]")
@@ -427,6 +454,298 @@ class ScreenRealtimeControllerTests(unittest.TestCase):
             hytrans_model_id=session.hytrans_model_id, api_fingerprint="other-fp",
         )
         self.assertNotEqual(session.cache_key("text"), changed.cache_key("text"))
+
+    def test_static_screen_skips_ocr_and_translation_after_first_cycle(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        block_ids = [block.id for block in self.controller.blocks]
+        frames_before = len([r for r in self.client.records if r["kind"] == "frame"])
+        clears_before = len([r for r in self.client.records if r["kind"] == "clear"])
+        self.assertEqual(self.recognizer_calls, 1)
+        for _ in range(3):
+            self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.assertEqual(self.runner.submitted.count(OCR_TASK_KEY), 4)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 3)
+        self.assertEqual([block.id for block in self.controller.blocks], block_ids)
+        self.assertTrue(all(block.translation for block in self.controller.blocks))
+        frames_after = len([r for r in self.client.records if r["kind"] == "frame"])
+        self.assertEqual(frames_after, frames_before)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "clear"]), clears_before)
+
+    def test_minor_frame_noise_is_skipped_without_dropping_translations(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        noisy = _frame(1).copy()
+        for x in range(0, 400, 23):
+            noisy.putpixel((x, 3), (252, 252, 252))
+        self.manager.image = noisy
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.assertTrue(all(block.translation for block in self.controller.blocks))
+        self.assertEqual(len(self.controller.blocks), 3)
+
+    def test_background_change_runs_ocr_but_similar_text_keeps_block_and_translation(self):
+        self.recognized = [OcrLine("これは長いテスト文章ですね", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        block = self.controller.blocks[0]
+        self.assertEqual(block.translation, "T[これは長いテスト文章ですね]")
+        self.recognized = [OcrLine("これは長いテスト文章ですね。", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(2)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 2)
+        self.assertEqual(len(self.controller.blocks), 1)
+        self.assertEqual(self.controller.blocks[0].id, block.id)
+        self.assertEqual(self.controller.blocks[0].text, "これは長いテスト文章ですね")
+        self.assertEqual(self.controller.blocks[0].translation, "T[これは長いテスト文章ですね]")
+        self.assertNotIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 1)
+
+    def test_text_jitter_while_translation_pending_keeps_original_request_key(self):
+        self.recognized = [OcrLine("これは長いテスト文章ですね", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.assertIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+        block = self.controller.blocks[0]
+        self.recognized = [OcrLine("これは長いテスト文章ですね!", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(2)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.controller.blocks[0].id, block.id)
+        self.assertEqual(self.controller.blocks[0].text, "これは長いテスト文章ですね")
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 1)
+        self.assertIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+        self.run_all_translations()
+        self.assertEqual(self.controller.blocks[0].translation, "T[これは長いテスト文章ですね]")
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 1)
+
+    def test_retry_state_survives_similar_text_recognition(self):
+        self.recognized = [OcrLine("これは長いテスト文章ですね", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.controller._translator = mock_translator_failing
+        self.runner.run(TRANSLATE_TASK_KEY)
+        block = self.controller.blocks[0]
+        self.assertEqual(block.translation_state, "retry")
+        self.assertEqual(block.retry_count, 1)
+        self.recognized = [OcrLine("これは長いテスト文章ですね。", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(2)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.controller.blocks[0].id, block.id)
+        self.assertEqual(self.controller.blocks[0].translation_state, "retry")
+        self.assertEqual(self.controller.blocks[0].retry_count, 1)
+        self.assertNotIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+
+    def test_changed_number_and_short_text_create_new_blocks_and_translations(self):
+        self.recognized = [OcrLine("Room 101 is ready now", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        first_id = self.controller.blocks[0].id
+        self.recognized = [OcrLine("Room 102 is ready now", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(2)
+        self.begin_cycle_to_capture()
+        self.assertNotEqual(self.controller.blocks[0].id, first_id)
+        self.assertEqual(self.controller.blocks[0].text, "Room 102 is ready now")
+        self.assertIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+        self.run_all_translations()
+        self.assertEqual(self.controller.blocks[0].translation, "T[Room 102 is ready now]")
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 2)
+        self.recognized = [OcrLine("はい", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(3)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.controller.blocks[0].text, "はい")
+        self.recognized = [OcrLine("いいえ", PixelRect(20, 20, 300, 60), 0)]
+        self.manager.image = _frame(4)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.controller.blocks[0].text, "いいえ")
+        self.run_all_translations()
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 4)
+
+    def test_empty_ocr_result_clears_and_later_identical_empty_frames_skip(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        self.assertEqual(len(self.controller.blocks), 3)
+        self.recognized = []
+        self.manager.image = _frame(2)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.controller.blocks, ())
+        self.assertEqual(self.last("clear")["seq"], self.client._seq)
+        self.assertEqual(self.recognizer_calls, 2)
+        frames = len([r for r in self.client.records if r["kind"] == "frame"])
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 2)
+        self.assertEqual(self.controller.blocks, ())
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames)
+
+    def test_similar_text_at_two_positions_is_not_merged_globally(self):
+        self.recognized = [
+            OcrLine("同じ選択肢です", PixelRect(20, 20, 220, 60), 0),
+            OcrLine("同じ選択肢です", PixelRect(20, 200, 220, 240), 1),
+        ]
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        ids = [block.id for block in self.controller.blocks]
+        self.recognized = [
+            OcrLine("同じ選択肢です。", PixelRect(20, 20, 220, 60), 0),
+            OcrLine("同じ選択肢です!", PixelRect(20, 200, 220, 240), 1),
+        ]
+        self.manager.image = _frame(2)
+        self.begin_cycle_to_capture()
+        self.assertEqual([block.id for block in self.controller.blocks], ids)
+        self.assertEqual({block.text for block in self.controller.blocks}, {"同じ選択肢です"})
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 1)
+        self.assertEqual(len(self.controller.blocks), 2)
+
+    def test_region_filter_change_resets_image_baseline(self):
+        class Filter:
+            def admits(self, local, full):
+                return local.top >= 100
+
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.controller.set_region_filter(Filter())
+        self.assertIsNone(self.controller._last_ocr_image)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 2)
+        self.assertEqual([block.text for block in self.controller.blocks], ["中央の台詞です", "下の選択肢です"])
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 3)
+        self.controller.set_region_filter(None)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 3)
+        self.assertEqual(len(self.controller.blocks), 3)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 3)
+        # After resetting the baseline once, a static frame is skipped again.
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 3)
+
+    def test_capture_failure_discards_image_baseline(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.manager.fail = RuntimeError("capture boom")
+        self.controller._begin_cycle()
+        self.client.ack(self.last("hide_for_capture"), status={"hidden": True})
+        self.runner.run(CAPTURE_TASK_KEY)
+        self.client.ack(self.last("resume_after_capture"), status={"hidden": False})
+        self.assertIsNone(self.controller._last_ocr_image)
+        self.manager.fail = None
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 2)
+        self.assertEqual(len(self.controller.blocks), 3)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 3)
+
+    def test_pending_snapshot_and_waiting_translation_continue_on_skip(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        # A translation that is still pending when OCR is skipped must keep its job.
+        self.assertIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.assertIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+        self.run_all_translations()
+        self.assertTrue(all(block.translation for block in self.controller.blocks))
+        # A pending snapshot flush is still delivered after a skipped OCR cycle.
+        self.controller._cycle_timer.stop()
+        self.controller._cycle_scheduled = False
+        self.controller._begin_cycle()
+        self.client.ack(self.last("hide_for_capture"), status={"hidden": True})
+        self.runner.run(CAPTURE_TASK_KEY)
+        self.client.ack(self.last("resume_after_capture"), status={"hidden": False})
+        self.controller._snapshot_pending = True
+        frames = len([r for r in self.client.records if r["kind"] == "frame"])
+        self.runner.run(OCR_TASK_KEY)
+        self.assertEqual(self.recognizer_calls, 1)
+        self.assertFalse(self.controller._snapshot_pending)
+        self.assertEqual(len([r for r in self.client.records if r["kind"] == "frame"]), frames + 1)
+        self.assertNotIn(TRANSLATE_TASK_KEY, self.runner.jobs)
+
+    def test_restart_forgets_previous_ocr_baseline(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.controller.stop("restart")
+        self.assertIsNone(self.controller._last_ocr_image)
+        self.controller._last_ocr_image = _frame(1)
+        self.assertTrue(self.controller.start(TARGET, self.session))
+        self.assertIsNone(self.controller._last_ocr_image)
+
+    def test_late_ocr_callback_after_stop_does_not_establish_baseline(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.controller._cycle_timer.stop()
+        self.controller._cycle_scheduled = False
+        self.controller._begin_cycle()
+        self.client.ack(self.last("hide_for_capture"), status={"hidden": True})
+        self.runner.run(CAPTURE_TASK_KEY)
+        self.client.ack(self.last("resume_after_capture"), status={"hidden": False})
+        queued = dict(self.runner.jobs)
+        self.controller.stop("stop during OCR")
+        self.runner.jobs = queued
+        for key in list(self.runner.jobs):
+            self.runner.run(key)
+        self.assertIsNone(self.controller._last_ocr_image)
+        self.assertEqual(self.controller.blocks, ())
+
+    def test_filter_change_during_ocr_discards_result_and_recycles(self):
+        class Filter:
+            def admits(self, local, full):
+                return local.top >= 100
+
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.controller._cycle_timer.stop()
+        self.controller._cycle_scheduled = False
+        self.controller._begin_cycle()
+        self.client.ack(self.last("hide_for_capture"), status={"hidden": True})
+        self.runner.run(CAPTURE_TASK_KEY)
+        self.client.ack(self.last("resume_after_capture"), status={"hidden": False})
+        self.assertEqual(self.recognizer_calls, 0)
+        self.controller.set_region_filter(Filter())
+        self.runner.run(OCR_TASK_KEY)
+        self.assertEqual(self.recognizer_calls, 1)
+        self.assertEqual(self.controller.blocks, ())
+        self.assertIsNone(self.controller._last_ocr_image)
+        self.assertTrue(self.controller._cycle_scheduled or self.controller._cycle_timer.isActive())
+
+    def test_window_translation_only_move_keeps_baseline_context(self):
+        self.manager.image = _frame(1)
+        self.start_ready()
+        self.begin_cycle_to_capture()
+        self.run_all_translations()
+        context = self.controller._last_ocr_context
+        self.assertIsNotNone(context)
+        self.assertEqual(self.recognizer_calls, 1)
+        self.geometry = _geometry(left=60)
+        self.controller._poll_geometry()
+        self.assertEqual(self.controller._last_ocr_context, context)
+        self.assertIsNotNone(self.controller._last_ocr_image)
+        self.begin_cycle_to_capture()
+        self.assertEqual(self.recognizer_calls, 1)
+        self.assertEqual(self.runner.submitted.count(TRANSLATE_TASK_KEY), 3)
+        self.assertEqual(tuple(self.last("frame")["items"][0]["rect"])[0],
+                         tuple(tuple(item["rect"]) for item in self.last("frame")["items"])[0][0])
 
 
     def test_stop_sets_session_cancelled_event(self):

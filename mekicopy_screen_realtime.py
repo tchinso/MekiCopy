@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
+from mekicopy_ocr_dedup import frames_similar, texts_similar
 from mekicopy_screen_regions import OcrLine, PixelRect, TextBlock, group_lines
 from mekicopy_screen_target import (
     TARGET_ACTIVE,
@@ -262,6 +263,9 @@ class ScreenRealtimeController(QObject):
         self._geometry_failure_count = 0
         self._capture_geometries: dict[str, TargetGeometry] = {}
         self._service_probe_needed = False
+        self._last_ocr_image = None
+        self._last_ocr_context: tuple | None = None
+        self._filter_generation = 0
 
     @property
     def is_running(self) -> bool:
@@ -281,6 +285,33 @@ class ScreenRealtimeController(QObject):
 
     def set_region_filter(self, region_filter) -> None:
         self._region_filter = region_filter
+        self._filter_generation += 1
+        self._reset_ocr_baseline()
+
+    def _reset_ocr_baseline(self) -> None:
+        self._last_ocr_image = None
+        self._last_ocr_context = None
+
+    def _ocr_context(self, geometry: TargetGeometry, strategy: object) -> tuple | None:
+        full_rect = geometry.full_rect
+        if full_rect is None:
+            return None
+        visible_rect = geometry.visible_rect
+        region = None
+        if visible_rect is not None:
+            region = (
+                visible_rect.left - full_rect.left,
+                visible_rect.top - full_rect.top,
+                visible_rect.width,
+                visible_rect.height,
+            )
+        return (
+            region,
+            (full_rect.width, full_rect.height),
+            _relative_clips(geometry),
+            str(strategy or ""),
+            self._filter_generation,
+        )
 
     def has_pending_tasks(self) -> bool:
         try:
@@ -335,6 +366,7 @@ class ScreenRealtimeController(QObject):
         self._geometry_failure_count = 0
         self._capture_geometries = {}
         self._service_probe_needed = False
+        self._reset_ocr_baseline()
         self._poll_timer.start()
         self.runningChanged.emit(True)
         self._set_status("화면 전체 번역을 준비하는 중…")
@@ -372,6 +404,7 @@ class ScreenRealtimeController(QObject):
         self._suspended_state = None
         self._last_display_signature = None
         self._capture_geometries = {}
+        self._reset_ocr_baseline()
         self.runningChanged.emit(False)
         self._set_status(reason or "화면 전체 번역을 중지했습니다.")
         self.stopped.emit(reason or "")
@@ -461,6 +494,7 @@ class ScreenRealtimeController(QObject):
         self._capture_geometries = {}
         self._last_snapshot_signature = None
         self._snapshot_pending = False
+        self._reset_ocr_baseline()
         if geometry.message:
             self._set_status(geometry.message)
 
@@ -484,6 +518,7 @@ class ScreenRealtimeController(QObject):
         self._capture_geometries = {}
         self._last_snapshot_signature = None
         self._snapshot_pending = False
+        self._reset_ocr_baseline()
         self._start_verification(geometry)
 
     def _clips_payload(self, geometry: TargetGeometry) -> list[dict]:
@@ -628,6 +663,7 @@ class ScreenRealtimeController(QObject):
                 self._last_snapshot_signature = None
                 self._snapshot_pending = False
                 self._paused = True
+                self._reset_ocr_baseline()
                 self._set_status("화면 정보를 확인하지 못해 다시 시도하는 중…")
             if self._geometry_failure_count >= 3:
                 self.stop("화면 정보를 3회 연속 확인하지 못했습니다. 실시간 번역을 중지했습니다.")
@@ -725,9 +761,11 @@ class ScreenRealtimeController(QObject):
         geometry = self._geometry
         if geometry is None or geometry.state != TARGET_ACTIVE or geometry.visible_rect is None:
             self._cycle_running = False
+            self._reset_ocr_baseline()
             return
         if geometry.full_rect != snapshot_geometry.full_rect:
             self._cycle_running = False
+            self._reset_ocr_baseline()
             self._set_status("창 위치가 바뀌어 화면 캡처를 다시 시도하는 중…")
             self._schedule_cycle(0.0)
             return
@@ -739,19 +777,46 @@ class ScreenRealtimeController(QObject):
             region_obj.left, region_obj.top,
             region_obj.left + region_obj.width, region_obj.top + region_obj.height,
         )
+        capture_strategy = str(getattr(result, "strategy", ""))
+        capture_context = self._ocr_context(snapshot_geometry, capture_strategy)
+        baseline_image = self._last_ocr_image
+        baseline_context = self._last_ocr_context
+        filter_generation = self._filter_generation
 
         def operation():
+            if (
+                baseline_image is not None
+                and baseline_context is not None
+                and baseline_context == capture_context
+                and frames_similar(baseline_image, image)
+            ):
+                return True, None
             lines = self._recognizer(
                 image,
                 ocr_engine=session.ocr_engine,
                 source_language=session.source_language,
                 is_cancelled=session.is_cancelled,
             )
-            return group_lines(lines)
+            return False, group_lines(lines)
 
-        def success(blocks):
+        def success(ocr_result):
             if epoch != self._epoch or request_id != self._current_request:
                 return
+            if filter_generation != self._filter_generation:
+                self._cycle_running = False
+                self._schedule_cycle(0.0)
+                return
+            skipped, blocks = ocr_result
+            if skipped:
+                self._on_ocr_skipped(request_id, snapshot_geometry)
+                return
+            if self._geometry is None or self._geometry.full_rect is None:
+                return
+            current_context = self._ocr_context(self._geometry, capture_strategy)
+            self._last_ocr_image = image
+            self._last_ocr_context = (
+                capture_context if capture_context == current_context else None
+            )
             self._on_ocr_success(request_id, blocks, capture_region, snapshot_geometry)
 
         def error(exc):
@@ -763,6 +828,26 @@ class ScreenRealtimeController(QObject):
             self._cycle_running = False
             self._set_status("OCR 작업을 다시 예약하는 중…")
             self._schedule_cycle(min(session.interval, 0.5))
+
+    def _on_ocr_skipped(self, request_id: str, snapshot_geometry: TargetGeometry) -> None:
+        if not self._running or request_id != self._current_request:
+            return
+        geometry = self._geometry
+        if (
+            geometry is None
+            or geometry.state != TARGET_ACTIVE
+            or geometry.full_rect is None
+            or geometry.visible_rect is None
+        ):
+            return
+        self._capture_failures = 0
+        self._cycle_running = False
+        if self._snapshot_pending:
+            self._snapshot_pending = False
+            self._send_snapshot(force=True)
+        self._start_next_translation()
+        interval = self._session.interval if self._session is not None else 1.0
+        self._schedule_cycle(interval)
 
     def _on_ocr_success(self, request_id: str, blocks, capture_region: PixelRect, snapshot_geometry: TargetGeometry) -> None:
         if not self._running or request_id != self._current_request:
@@ -828,6 +913,34 @@ class ScreenRealtimeController(QObject):
             old.order = block.order
             used_old.add(old_index)
             used_new.add(new_index)
+        similar_candidates = []
+        for old_index, old in enumerate(previous):
+            if old_index in used_old:
+                continue
+            for new_index, block in enumerate(prepared):
+                if new_index in used_new:
+                    continue
+                overlap = old.local_rect.iou(block.rect)
+                if overlap < 0.5:
+                    continue
+                if not texts_similar(old.text, block.text):
+                    continue
+                old_x, old_y = old.local_rect.center
+                new_x, new_y = block.rect.center
+                distance = math.hypot(old_x - new_x, old_y - new_y)
+                similar_candidates.append(
+                    (-overlap, distance, _block_order(old.id), new_index, old_index)
+                )
+        similar_candidates.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+        for _neg_overlap, _distance, _order, new_index, old_index in similar_candidates:
+            if old_index in used_old or new_index in used_new:
+                continue
+            old = previous[old_index]
+            block = prepared[new_index]
+            old.local_rect = block.rect
+            old.order = block.order
+            used_old.add(old_index)
+            used_new.add(new_index)
         new_blocks: dict[str, TrackedBlock] = {}
         for old_index, old in enumerate(previous):
             if old_index in used_old:
@@ -875,6 +988,7 @@ class ScreenRealtimeController(QObject):
             return
         self._cycle_running = False
         self._capture_failures += 1
+        self._reset_ocr_baseline()
         self._blocks = {}
         self._last_snapshot_signature = None
         try:
@@ -889,6 +1003,7 @@ class ScreenRealtimeController(QObject):
         self._schedule_cycle(interval)
 
     def _on_capture_discarded(self, request_id: str, reason: str) -> None:
+        self._reset_ocr_baseline()
         if self._running and request_id == self._current_request:
             self._set_status("캡처 전략이 바뀌어 표시기를 숨기고 다시 캡처합니다.")
 

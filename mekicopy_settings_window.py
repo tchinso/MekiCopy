@@ -504,21 +504,6 @@ class SettingsWindow(QDialog):
         recognition.addRow(self.windows_ocr_help)
         self.ocr_engine.currentIndexChanged.connect(self._update_ocr_help)
 
-        hardsub_section = _section(page, "하드서브 자막(Beta)")
-        self.hardsub_skip_translation = _checkbox(
-            hardsub_section,
-            "한국어로 번역하지 않음",
-            settings.hardsub_skip_translation,
-        )
-        self.hardsub_skip_translation.setToolTip(
-            "원문 언어로 인식한 하드서브 자막만 SRT로 저장하고 번역 엔진을 사용하지 않습니다."
-        )
-        hardsub_section.addWidget(
-            _description(
-                "영상 파일의 하드서브 자막을 0.5초 간격으로 인식합니다. Windows OCR은 이 기능에서 사용할 수 없습니다."
-            )
-        )
-
         translation = _section(page, "번역 엔진")
         translation.addWidget(_description("화면 번역, 음성인식, 자막에서 함께 사용하는 설정입니다."))
         self.hytrans_backend = _SettingsComboBox()
@@ -728,7 +713,6 @@ class SettingsWindow(QDialog):
             realtime_ocr_interval=normalize_interval(self.realtime_ocr_interval.currentText()),
             source_language=self.source_language.currentData(),
             ocr_engine=self.ocr_engine.currentData(),
-            hardsub_skip_translation=self.hardsub_skip_translation.isChecked(),
             hytrans_backend=backend,
             hytrans_model_id=model.key,
             hytrans_port=ports[0],

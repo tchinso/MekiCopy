@@ -72,6 +72,93 @@ class HardsubCapabilityTests(unittest.TestCase):
 
 
 class HardsubMergeTests(unittest.TestCase):
+    def test_near_duplicate_cues_merge_into_one_span_and_keep_clean_text(self) -> None:
+        samples = [
+            (0, "Miku, I finished a song—could you give it a sing?"),
+            (500, "Miku, I finished a songcould you give it a sing?"),
+            (1000, "Miku,Ifinished a songcould you give it a sing?"),
+            (1500, "Miku,I finished a songcould you give it a sing?"),
+            (2000, "Miku, I finished a song—could you give it a sing?"),
+            (2500, "Ehh? I don't wanna sing such a lousy song"),
+        ]
+        self.assertEqual(
+            hardsub.merge_hardsub_samples(samples, 3000),
+            [
+                (0.0, 2.25, "Miku, I finished a song—could you give it a sing?"),
+                (2.25, 3.0, "Ehh? I don't wanna sing such a lousy song"),
+            ],
+        )
+
+    def test_similar_long_phrase_ignores_a_trailing_ocr_slip(self) -> None:
+        samples = [
+            (0, "VOCALOID If you want me to sing it, come to my room and beg on your knees"),
+            (500, "VOCALOID If you wantme to sing it, come to my room andbeg on your kneesd"),
+            (1000, "VOCALOID If you want me to sing it, come to my room and beg on your knees"),
+            (1500, "VOCALOID If you want me to sing it, come to myroom and beg on your kneesd"),
+        ]
+        cues = hardsub.merge_hardsub_samples(samples, 2000)
+        self.assertEqual(len(cues), 1)
+        self.assertEqual(cues[0][:2], (0.0, 2.0))
+        self.assertEqual(cues[0][2], "VOCALOID If you want me to sing it, come to my room and beg on your knees")
+
+    def test_representative_prefers_more_frequent_then_cleaner_spacing(self) -> None:
+        tie = [
+            (0, "Hello world, again!"),
+            (500, "Helloworld, again!"),
+        ]
+        self.assertEqual(
+            hardsub.merge_hardsub_samples(tie, 1000),
+            [(0.0, 1.0, "Hello world, again!")],
+        )
+        frequent = [
+            (0, "Hello world, again!"),
+            (500, "Helloworld again"),
+            (1000, "Helloworld again"),
+        ]
+        self.assertEqual(
+            hardsub.merge_hardsub_samples(frequent, 1500),
+            [(0.0, 1.5, "Helloworld again")],
+        )
+
+    def test_different_numbers_and_short_changes_stay_separate(self) -> None:
+        self.assertEqual(
+            hardsub.merge_hardsub_samples(
+                [(0, "Room 101 is ready now"), (500, "Room 102 is ready now")], 1000
+            ),
+            [(0.0, 0.25, "Room 101 is ready now"), (0.25, 1.0, "Room 102 is ready now")],
+        )
+        self.assertEqual(
+            hardsub.merge_hardsub_samples([(0, "はい"), (500, "いいえ")], 1000),
+            [(0.0, 0.25, "はい"), (0.25, 1.0, "いいえ")],
+        )
+
+    def test_similarity_chain_does_not_glue_unrelated_final_phrase(self) -> None:
+        samples = [
+            (0, "The quick brown fox jumps over the lazy dog"),
+            (500, "The quick brown fox jumps overthe lazy dog"),
+            (1000, "A completely different sentence appears here"),
+            (1500, "A completelydifferentsentence appears here"),
+        ]
+        cues = hardsub.merge_hardsub_samples(samples, 2000)
+        self.assertEqual(len(cues), 2)
+        self.assertEqual(cues[0][2], "The quick brown fox jumps over the lazy dog")
+        self.assertEqual(cues[1][2], "A completely different sentence appears here")
+
+    def test_blank_between_similar_phrases_produces_two_cues(self) -> None:
+        samples = [
+            (0, "A long sentence repeats near enough"),
+            (500, "A long sentence repeats nearenough"),
+            (1000, ""),
+            (1500, "A long sentence repeats near enough"),
+        ]
+        cues = hardsub.merge_hardsub_samples(samples, 2000)
+        self.assertEqual(
+            cues,
+            [
+                (0.0, 1.0, "A long sentence repeats near enough"),
+                (1.0, 2.0, "A long sentence repeats near enough"),
+            ],
+        )
     def test_user_example_splits_the_replacement_at_its_midpoint(self) -> None:
         samples = [(0, ""), (500, ""), (1000, "AAA"), (1500, "AAA"), (2000, "BBB")]
         self.assertEqual(
@@ -326,11 +413,18 @@ class HardsubProcessTests(unittest.TestCase):
         self.tools = pipeline.MediaTools(self.root / "ffmpeg.exe", self.root / "ffprobe.exe")
         self.image = Image.new("RGB", (4, 4), "white")
 
+    def _frame_for(self, marker: int) -> Image.Image:
+        image = Image.new("RGB", (8, 8), "white")
+        if marker > 0:
+            image.putpixel((marker % 8, marker // 8 % 8), (0, 0, 0))
+        return image
+
     def _run(
         self,
         frames,
         texts,
         *,
+        images=None,
         duration: float = 2.0,
         output_name: str = "video.ko.srt",
         ocr_engine: str = "meikiocr",
@@ -346,8 +440,15 @@ class HardsubProcessTests(unittest.TestCase):
     ):
         output = self.root / output_name
         info = hardsub.HardsubVideoInfo(duration=duration, video_stream_index=0, width=320, height=180)
-        image = self.image
-        frame_items = [(timestamp, image) for timestamp in frames]
+        if images is None:
+            frame_items = [
+                (timestamp, self._frame_for(index))
+                for index, timestamp in enumerate(frames)
+            ]
+        else:
+            if len(images) != len(frames):
+                raise AssertionError("images and frames must have the same length")
+            frame_items = list(zip(frames, images))
         if recognize is None:
             replies = iter(texts)
             recognize = mock.Mock(side_effect=lambda *_args, **_kwargs: next(replies))
@@ -601,6 +702,92 @@ class HardsubProcessTests(unittest.TestCase):
         self.assertIn("PP-OCRv6 medium", joined)
         self.assertIn("하단 50%", joined)
         self.assertIn("자막", joined)
+
+    def test_identical_frames_skip_ocr_and_keep_progress_and_midpoint(self) -> None:
+        frames = [0, 500, 1000, 1500]
+        images = [self.image, self.image.copy(), self.image.copy(), self._frame_for(1)]
+        translator = mock.Mock(side_effect=lambda text, **_kwargs: f"번역:{text}")
+        statuses = []
+        summary, _output, recognize = self._run(
+            frames, ["AAA", "BBB"], duration=2.0, images=images, translate=translator,
+            status=lambda ratio, message: statuses.append((ratio, message)),
+        )
+        self.assertEqual(recognize.call_count, 2)
+        self.assertEqual((summary.recognized, summary.translated), (2, 2))
+        self.assertEqual([call.args[0] for call in translator.call_args_list], ["AAA", "BBB"])
+        contents = summary.output_path.read_text(encoding="utf-8-sig")
+        self.assertIn("00:00:00,000 --> 00:00:01,250\n번역:AAA", contents)
+        self.assertIn("00:00:01,250 --> 00:00:02,000\n번역:BBB", contents)
+        progress = [message for _ratio, message in statuses if "하드서브 자막 인식 중" in message]
+        self.assertEqual(len(progress), 4)
+        self.assertTrue(any("1.5초 / 2.0초" in message for message in progress))
+
+    def test_blank_screen_recognition_is_reused_for_similar_frames(self) -> None:
+        frames = [0, 500, 1000, 1500]
+        images = [self.image, self.image.copy(), self.image.copy(), self._frame_for(1)]
+        summary, _output, recognize = self._run(
+            frames, ["", "AAA"], duration=2.0, images=images, translate_to_korean=False,
+        )
+        self.assertEqual(recognize.call_count, 2)
+        self.assertEqual(summary.recognized, 1)
+        contents = self.root.joinpath("video.ja.srt").read_text(encoding="utf-8-sig")
+        self.assertIn("00:00:01,000 --> 00:00:02,000\nAAA", contents)
+
+    def test_slightly_different_recognitions_become_one_translation(self) -> None:
+        frames = [0, 500, 1000]
+        images = [self._frame_for(1), self._frame_for(2), self._frame_for(3)]
+        texts = ["Hello world, again!", "Helloworld, again!", "Hello world, again!"]
+        translator = mock.Mock(side_effect=lambda text, **_kwargs: f"번역:{text}")
+        summary, output, recognize = self._run(
+            frames, texts, duration=1.5, images=images, translate=translator,
+        )
+        self.assertEqual(recognize.call_count, 3)
+        self.assertEqual(summary.recognized, 1)
+        translator.assert_called_once()
+        self.assertEqual(translator.call_args.args[0], "Hello world, again!")
+        contents = output.read_text(encoding="utf-8-sig")
+        self.assertEqual(contents.count("-->"), 1)
+        self.assertIn("00:00:00,000 --> 00:00:01,500", contents)
+        self.assertIn("번역:Hello world, again!", contents)
+
+    def test_similar_source_only_texts_never_create_a_translator(self) -> None:
+        frames = [0, 500, 1000]
+        images = [self._frame_for(1), self._frame_for(2), self._frame_for(3)]
+        texts = ["Hello world, again!", "Helloworld, again!", "Hello world, again!"]
+        with mock.patch.object(pipeline, "_translation_callable") as create_translator:
+            summary, output, _recognize = self._run(
+                frames, texts, duration=1.5, images=images, translate_to_korean=False,
+            )
+        create_translator.assert_not_called()
+        self.assertEqual((summary.recognized, summary.translated), (1, 0))
+        contents = output.read_text(encoding="utf-8-sig")
+        self.assertEqual(contents.count("-->"), 1)
+        self.assertIn("Hello world, again!", contents)
+
+    def test_cancel_is_honored_before_a_skipped_frame(self) -> None:
+        cancel_event = threading.Event()
+        frames = [0, 500]
+        images = [self.image, self.image.copy()]
+
+        def report(ratio, message):
+            if "0.0초 /" in message:
+                cancel_event.set()
+
+        with self.assertRaises(SubtitleCancelledError):
+            self._run(
+                frames, ["AAA"], duration=1.0, images=images, cancel_event=cancel_event,
+                status=report,
+            )
+
+    def test_changed_frame_ocr_error_reports_its_own_timestamp(self) -> None:
+        frames = [0, 500]
+        images = [self.image, self._frame_for(1)]
+        recognize = mock.Mock(side_effect=["AAA", OcrError("bad frame")])
+        with self.assertRaisesRegex(RuntimeError, "0.5초 프레임의 하드서브 자막 인식에 실패했습니다: bad frame"):
+            self._run(
+                frames, [], duration=1.0, images=images, recognize=recognize,
+            )
+        self.assertEqual(recognize.call_count, 2)
 
     def test_frame_generator_is_closed_when_ocr_raises(self) -> None:
         closed = []
